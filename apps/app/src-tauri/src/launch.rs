@@ -94,19 +94,25 @@ pub fn kill_instance(app: AppHandle, state: State<'_, AppState>, instance_id: St
     if sessions.is_empty() {
         return Err(AppError::new("the instance is not running"));
     }
+    let mut first_error = None;
     for session_id in sessions {
-        // A session may have ended since the list was made; that is the goal anyway.
         if let Err(error) = kill(&app, &state, session_id) {
-            tracing::debug!("{error}");
+            // An already-finished session is harmless; a recovered one needs manual closing.
+            if state.running().contains_key(&session_id) {
+                first_error.get_or_insert(error);
+            }
         }
     }
-    Ok(())
+    match first_error { Some(error) => Err(error), None => Ok(()) }
 }
 
 /// Stops the game of the session, or cancels its preparation.
 pub fn kill(app: &AppHandle, state: &AppState, session_id: SessionId) -> CommandResult<()> {
     let mut running = state.running();
     let entry = running.get_mut(&session_id).ok_or_else(|| AppError::new("the session is not running"))?;
+    if entry.state == RunState::Running && entry.handle.is_none() {
+        return Err(AppError::new(tr("Close the recovered game from its own window", "Закройте восстановленную игру в её окне")));
+    }
     entry.cancel.send_replace(true);
     entry.state = RunState::Stopping;
     if let Some(handle) = &entry.handle {
@@ -315,6 +321,13 @@ async fn run_session(
         Err(error) => return session.end(&tr_fmt!("Cannot start the game: {}", "Не удалось запустить игру: {}", AppError::from(error)), None),
     };
     session.safe_cleanup = false;
+    let direct_launch = settings.commands.wrapper.trim().is_empty();
+    #[cfg(windows)]
+    if direct_launch && let Some(identity) = handle.identity()
+        && let Err(error) = crate::launcher_recovery::write(&dir, &id, identity)
+    {
+        log.line("launcher", &tr_fmt!("Cannot save the game for launcher restart: {error}", "Не удалось сохранить сессию для перезапуска лаунчера: {error}"));
+    }
     let started_at = Utc::now();
     let spawned_at = SystemTime::now();
     let killed_at_spawn = {
@@ -343,8 +356,14 @@ async fn run_session(
     }
 
     let exit_code = match handle.wait().await {
-        // A wrapper may have exited while a descendant is still using the files.
-        Ok(code) => code,
+        Ok(code) => {
+            // A wrapper may have exited while a descendant is still using the files.
+            #[cfg(windows)]
+            { session.safe_cleanup = direct_launch && handle.identity().is_some(); }
+            #[cfg(not(windows))]
+            { session.safe_cleanup = direct_launch; }
+            code
+        },
         Err(error) => {
             log.line("launcher", &tr_fmt!("Cannot wait for the game to end: {error}", "Не удалось дождаться завершения игры: {error}"));
             None

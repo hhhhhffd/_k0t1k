@@ -12,6 +12,8 @@ mod game;
 mod instances;
 mod java;
 mod launch;
+#[cfg(windows)]
+mod launcher_recovery;
 mod logging;
 mod media;
 #[cfg(windows)]
@@ -79,7 +81,11 @@ pub fn run() {
                 Ok(settings) => k0t1k_core::i18n::set_language(settings.ui.language),
                 Err(error) => tracing::warn!("cannot read the language from the settings: {error}"),
             }
-            app.manage(state);
+            app.manage(state.clone());
+            #[cfg(windows)]
+            if !onboarding {
+                launcher_recovery::restore(app.handle(), &state);
+            }
             window::create(app.handle())?;
             if !onboarding && window::HAS_TRAY {
                 tray::create(app.handle())?;

@@ -88,6 +88,8 @@ type ExitState = Option<std::result::Result<Option<i32>, String>>;
 #[derive(Clone)]
 pub struct GameHandle {
     pid: Option<u32>,
+    #[cfg(windows)]
+    identity: Option<super::observed_process::ProcessIdentity>,
     kill: mpsc::UnboundedSender<()>,
     exit: watch::Receiver<ExitState>,
 }
@@ -95,6 +97,11 @@ pub struct GameHandle {
 impl GameHandle {
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    #[cfg(windows)]
+    pub fn identity(&self) -> Option<&super::observed_process::ProcessIdentity> {
+        self.identity.as_ref()
     }
 
     /// Asks the supervisor to kill the process; [`GameHandle::wait`] returns once it is gone.
@@ -171,6 +178,14 @@ pub fn spawn_game(command: &LaunchCommand, on_log: LogFn) -> Result<GameHandle> 
 
     let mut child = process.spawn().at(&command.program)?;
     let pid = child.id();
+    #[cfg(windows)]
+    let identity = match super::observed_process::ProcessIdentity::capture(&child) {
+        Ok(identity) => identity,
+        Err(error) => {
+            tracing::warn!("cannot identify the new game for launcher restart: {error}");
+            None
+        }
+    };
     let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(Error::Other("the game process has no output pipes".to_owned()));
     };
@@ -202,7 +217,13 @@ pub fn spawn_game(command: &LaunchCommand, on_log: LogFn) -> Result<GameHandle> 
         exit_sender.send_replace(Some(status.map(|status| status.code()).map_err(|error| error.to_string())));
     });
 
-    Ok(GameHandle { pid, kill, exit })
+    Ok(GameHandle {
+        pid,
+        #[cfg(windows)]
+        identity,
+        kill,
+        exit,
+    })
 }
 
 #[cfg(test)]

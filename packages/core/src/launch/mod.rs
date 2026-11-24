@@ -17,6 +17,9 @@ use crate::profile::LaunchProfile;
 pub use account::{Account, offline_uuid};
 pub use process::{GameHandle, LogFn, LogLine, LogStream, spawn_game};
 
+#[cfg(windows)]
+pub mod observed_process;
+
 /// Variables that would inject JVM options or pick another Java behind the launcher's back.
 const DROPPED_ENV: [&str; 6] =
     ["JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JAVA_OPTIONS", "CLASSPATH", "JAVA_HOME", "JRE_HOME"];
