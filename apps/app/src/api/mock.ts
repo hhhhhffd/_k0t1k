@@ -935,6 +935,32 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       return { installed: [{ platform: v.platform, projectId: v.projectId, name: v.name, fileName, isDependency: false }], blocked: [], unresolvedDependencies: [] } satisfies InstallReport
     }
     case 'list_media': return clone(instances.flatMap((instance) => screenshotsFor(instance.id).map((shot) => ({ ...shot, instanceId: instance.id, instanceName: instance.name, source: 'screenshots', kind: 'image' }))))
+    case 'read_media_for_edit': {
+      if (a.source !== 'screenshots' || typeof a.instanceId !== 'string') throw new Error('Invalid media source')
+      const shot = screenshotsFor(a.instanceId).find((x) => x.fileName === a.fileName)
+      if (!shot) throw new Error('Media file not found')
+      return (await fetch(shot.path)).arrayBuffer()
+    }
+    case 'copy_edited_image': throw new Error('Native image clipboard is unavailable in the browser mock')
+    case 'export_media_edit': {
+      if (!(input instanceof Uint8Array) || !headers?.['x-args']) throw new Error('Missing PNG or arguments')
+      const json = Uint8Array.from(atob(headers['x-args']), (c) => c.charCodeAt(0))
+      const args = JSON.parse(new TextDecoder().decode(json)) as { source: string; instanceId: string; fileName: string }
+      if (args.source !== 'screenshots' || typeof args.instanceId !== 'string') throw new Error('Invalid media source')
+      const list = screenshotsFor(args.instanceId)
+      if (!list.some((x) => x.fileName === args.fileName)) throw new Error('Media file not found')
+      const stem = args.fileName.replace(/\.[^.]+$/, '')
+      let name = `${stem} (edited).png`
+      for (let i = 1; list.some((x) => x.fileName === name); i++) name = `${stem} (edited ${i}).png`
+      const path = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onerror = () => reject(reader.error)
+        reader.onload = () => resolve(reader.result as string)
+        reader.readAsDataURL(new Blob([input as BlobPart], { type: 'image/png' }))
+      })
+      list.unshift({ fileName: name, path, size: input.length, modified: Date.now() })
+      return name
+    }
     case 'open_media_with':
     case 'copy_media_file': throw new Error('Native media actions are unavailable in the browser mock')
     case 'open_media':

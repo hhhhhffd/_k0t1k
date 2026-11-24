@@ -1,9 +1,12 @@
 //! Gallery of existing screenshots and videos. Paths are derived only from known sources.
 use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use k0t1k_core::error::{Error, IoContext};
+use tauri::ipc::{InvokeBody, Request};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_opener::OpenerExt;
@@ -243,6 +246,163 @@ pub(crate) async fn media_path(
     .await
 }
 
+const MAX_EDIT_PIXELS: u64 = 24_000_000;
+const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditSource {
+    source: MediaSource,
+    instance_id: Option<String>,
+    file_name: String,
+}
+
+#[derive(Deserialize)]
+struct ImageSize {
+    width: u32,
+    height: u32,
+}
+
+fn binary_args<T: serde::de::DeserializeOwned>(request: &Request<'_>) -> CommandResult<T> {
+    let header = request.headers().get("x-args").ok_or_else(|| AppError::new("missing arguments"))?;
+    STANDARD.decode(header.as_bytes()).ok().and_then(|json| serde_json::from_slice(&json).ok())
+        .ok_or_else(|| AppError::new("bad arguments"))
+}
+
+fn valid_size(width: u32, height: u32) -> bool {
+    width > 0 && height > 0 && width <= 32768 && height <= 32768
+        && u64::from(width) * u64::from(height) <= MAX_EDIT_PIXELS
+}
+
+fn valid_png(bytes: &[u8]) -> bool {
+    if bytes.len() < 45 || bytes.len() > MAX_PNG_BYTES || &bytes[..8] != b"\x89PNG\r\n\x1a\n"
+        || &bytes[8..16] != b"\0\0\0\rIHDR" { return false; }
+    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+    let depth = bytes[24];
+    let color = bytes[25];
+    if !valid_size(width, height)
+        || !match color { 0 => matches!(depth, 1 | 2 | 4 | 8 | 16), 2 | 4 | 6 => matches!(depth, 8 | 16), 3 => matches!(depth, 1 | 2 | 4 | 8), _ => false }
+        || bytes[26] != 0 || bytes[27] != 0 || bytes[28] > 1 { return false; }
+    let mut pos = 33;
+    let mut idat = false;
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        let Some(end) = pos.checked_add(12).and_then(|p| p.checked_add(len)) else { return false; };
+        if end > bytes.len() { return false; }
+        match &bytes[pos + 4..pos + 8] {
+            b"IDAT" => idat = true,
+            b"IEND" => return idat && len == 0 && end == bytes.len() && &bytes[pos + 8..end] == b"\xaeB`\x82",
+            b"IHDR" => return false,
+            _ => {}
+        }
+        pos = end;
+    }
+    false
+}
+
+fn safe_image_dimensions(bytes: &[u8]) -> bool {
+    if bytes.len() >= 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" && &bytes[8..16] == b"\0\0\0\rIHDR" {
+        return valid_size(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), u32::from_be_bytes(bytes[20..24].try_into().unwrap()));
+    }
+    if !bytes.starts_with(&[0xff, 0xd8]) { return false; }
+    let mut pos = 2;
+    while pos < bytes.len() {
+        if bytes[pos] != 0xff { return false; }
+        while pos < bytes.len() && bytes[pos] == 0xff { pos += 1; }
+        if pos >= bytes.len() { return false; }
+        let marker = bytes[pos];
+        pos += 1;
+        if marker == 0xd9 || marker == 0xda { return false; }
+        if marker == 0x01 || (0xd0..=0xd7).contains(&marker) { continue; }
+        if pos + 2 > bytes.len() { return false; }
+        let len = u16::from_be_bytes([bytes[pos], bytes[pos + 1]]) as usize;
+        if len < 2 || pos + len > bytes.len() { return false; }
+        if matches!(marker, 0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf) {
+            if len < 8 { return false; }
+            let height = u16::from_be_bytes([bytes[pos + 3], bytes[pos + 4]]) as u32;
+            let width = u16::from_be_bytes([bytes[pos + 5], bytes[pos + 6]]) as u32;
+            return valid_size(width, height);
+        }
+        pos += len;
+    }
+    false
+}
+
+#[tauri::command]
+pub async fn read_media_for_edit(state: State<'_, AppState>, source: MediaSource, instance_id: Option<String>, file_name: String) -> CommandResult<tauri::ipc::Response> {
+    if !source.image() { return Err(AppError::new("only screenshots can be edited")); }
+    let path = media_path(&state, source, instance_id, file_name).await?;
+    let bytes = blocking(move || {
+        const LIMIT: u64 = 32 * 1024 * 1024;
+        let file = std::fs::File::open(&path).at(&path)?;
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1).read_to_end(&mut bytes).at(&path)?;
+        if bytes.len() as u64 > LIMIT || !safe_image_dimensions(&bytes) {
+            return Err(Error::Other("invalid or oversized image".into()));
+        }
+        Ok(bytes)
+    }).await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+pub async fn export_media_edit(state: State<'_, AppState>, request: Request<'_>) -> CommandResult<String> {
+    let args: EditSource = binary_args(&request)?;
+    if !args.source.image() { return Err(AppError::new("only screenshots can be edited")); }
+    let InvokeBody::Raw(bytes) = request.body() else { return Err(AppError::new("expected PNG bytes")); };
+    if !valid_png(bytes) { return Err(AppError::new("invalid or oversized PNG")); }
+    let path = media_path(&state, args.source, args.instance_id, args.file_name).await?;
+    let bytes = bytes.clone();
+    blocking(move || {
+        let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| Error::Other("invalid media name".into()))?;
+        // Leave room for the suffix and the filesystem's 255-byte component limit.
+        let stem: String = stem.chars().scan(0, |used, ch| { *used += ch.len_utf8(); (*used <= 210).then_some(ch) }).collect();
+        for n in 0..10_000 {
+            let name = if n == 0 { format!("{stem} (edited).png") } else { format!("{stem} (edited {n}).png") };
+            let dest = path.with_file_name(&name);
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
+                Ok(mut file) => {
+                    if let Err(error) = file.write_all(&bytes) {
+                        drop(file);
+                        std::fs::remove_file(&dest).at(&dest)?;
+                        return Err(error).at(&dest);
+                    }
+                    return Ok(name);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e).at(&dest),
+            }
+        }
+        Err(Error::Other("too many edited copies".into()))
+    }).await
+}
+
+#[tauri::command]
+pub async fn copy_edited_image(window: tauri::WebviewWindow, request: Request<'_>) -> CommandResult<()> {
+    let size: ImageSize = binary_args(&request)?;
+    let InvokeBody::Raw(bytes) = request.body() else { return Err(AppError::new("expected RGBA bytes")); };
+    if !valid_size(size.width, size.height) || bytes.len() as u64 != u64::from(size.width) * u64::from(size.height) * 4 {
+        return Err(AppError::new("invalid image dimensions or RGBA length"));
+    }
+    #[cfg(windows)]
+    {
+        let bytes = bytes.clone();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let owner = window.clone();
+        window.run_on_main_thread(move || {
+            let result = owner.hwnd().map_err(|e| e.to_string()).and_then(|hwnd| crate::media_windows::clipboard_image(hwnd.0 as _, &bytes, size.width, size.height));
+            let _ = tx.send(result);
+        })?;
+        rx.await.map_err(|_| AppError::new("native image clipboard failed"))?.map_err(AppError::new)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        Err(AppError::new("native image clipboard is only available on Windows"))
+    }
+}
+
 #[tauri::command]
 pub async fn open_media(
     app: AppHandle,
@@ -373,6 +533,29 @@ mod tests {
         assert!(!source.exists());
         assert_eq!(std::fs::read(dir.join("renamed.png")).unwrap(), b"source");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn edit_dimensions_and_signatures_are_bounded() {
+        assert!(valid_size(6000, 4000));
+        assert!(!valid_size(6001, 4000));
+        assert!(!valid_size(0, 1));
+        let mut png = vec![0u8; 57];
+        png[..16].copy_from_slice(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+        png[16..20].copy_from_slice(&640u32.to_be_bytes());
+        png[20..24].copy_from_slice(&480u32.to_be_bytes());
+        png[24] = 8;
+        png[25] = 6;
+        png[37..41].copy_from_slice(b"IDAT");
+        png[45..].copy_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
+        assert!(valid_png(&png));
+        assert!(safe_image_dimensions(&png));
+        png[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(!valid_png(&png));
+        assert!(!safe_image_dimensions(&png));
+        let jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 10, 0, 20, 1];
+        assert!(safe_image_dimensions(&jpeg));
+        assert!(!safe_image_dimensions(&jpeg[..9]));
     }
 
     #[test]

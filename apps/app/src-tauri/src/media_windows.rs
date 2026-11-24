@@ -90,6 +90,38 @@ impl Drop for Clipboard {
     }
 }
 
+/// A top-down BITMAPV5HEADER with explicit BGRA masks preserves the image alpha channel.
+pub fn clipboard_image(hwnd: HWND, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
+    const HEADER: usize = 124;
+    const CF_DIBV5: u32 = 17;
+    let mut dib = vec![0u8; HEADER + rgba.len()];
+    dib[0..4].copy_from_slice(&(HEADER as u32).to_le_bytes());
+    dib[4..8].copy_from_slice(&(width as i32).to_le_bytes());
+    dib[8..12].copy_from_slice(&(-(height as i32)).to_le_bytes());
+    dib[12..14].copy_from_slice(&1u16.to_le_bytes());
+    dib[14..16].copy_from_slice(&32u16.to_le_bytes());
+    dib[16..20].copy_from_slice(&3u32.to_le_bytes()); // BI_BITFIELDS
+    dib[20..24].copy_from_slice(&(rgba.len() as u32).to_le_bytes());
+    dib[40..44].copy_from_slice(&0x00ff0000u32.to_le_bytes());
+    dib[44..48].copy_from_slice(&0x0000ff00u32.to_le_bytes());
+    dib[48..52].copy_from_slice(&0x000000ffu32.to_le_bytes());
+    dib[52..56].copy_from_slice(&0xff000000u32.to_le_bytes());
+    dib[56..60].copy_from_slice(&0x73524742u32.to_le_bytes()); // LCS_sRGB
+    for (src, dst) in rgba.chunks_exact(4).zip(dib[HEADER..].chunks_exact_mut(4)) {
+        dst.copy_from_slice(&[src[2], src[1], src[0], src[3]]);
+    }
+    let mut data = Global::new(dib.len())?;
+    data.write(&dib)?;
+    if unsafe { OpenClipboard(hwnd) } == 0 { return Err(std::io::Error::last_os_error().to_string()); }
+    let _clipboard = Clipboard;
+    if unsafe { EmptyClipboard() } == 0 { return Err(std::io::Error::last_os_error().to_string()); }
+    if let Err(error) = data.transfer(CF_DIBV5) {
+        unsafe { EmptyClipboard(); }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn clipboard(hwnd: HWND, path: &Path, cut: bool) -> Result<(), String> {
     let path = wide_path(path)?;
     let header_size = std::mem::size_of::<DROPFILES>();
