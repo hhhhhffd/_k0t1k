@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FolderOpen, Trash2 } from '@lucide/vue'
+import { FolderOpen, Pencil, Trash2 } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import * as api from '../../api/commands'
 import type { Screenshot } from '../../api/types'
@@ -11,6 +11,7 @@ import { useViewMode } from '../../utils/useViewMode'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import MarqueeBox from '../MarqueeBox.vue'
 import MediaActions from '../MediaActions.vue'
+import ScreenshotEditor from '../ScreenshotEditor.vue'
 import ViewToggle from '../ViewToggle.vue'
 import ScreenshotViewer from './ScreenshotViewer.vue'
 
@@ -20,6 +21,7 @@ const tasks = useTasksStore()
 const shots = ref<Screenshot[]>([])
 const loading = ref(true)
 const viewing = ref<number | null>(null)
+const editing = ref<Screenshot | null>(null)
 const deleting = ref<Screenshot[]>([])
 const view = useViewMode('screenshots', 'tiles')
 const selected = ref(new Set<string>())
@@ -77,6 +79,14 @@ watch(() => props.instanceId, load)
 
 const openFolder = () => tasks.guard(() => api.openScreenshotsFolder(props.instanceId))
 const openShot = (shot: Screenshot) => tasks.guard(() => api.openMedia(mediaRef(shot)))
+async function reloadEdited() {
+  const name = viewing.value !== null ? shots.value[viewing.value]?.fileName : null
+  await load()
+  if (name && viewing.value !== null) {
+    const index = shots.value.findIndex((shot) => shot.fileName === name)
+    viewing.value = index >= 0 ? index : null
+  }
+}
 
 async function confirmDelete() {
   const doomed = deleting.value
@@ -98,6 +108,7 @@ async function confirmDelete() {
     </p>
     <div class="flex items-center gap-2">
       <span class="mr-auto text-faint">{{ t.shots.count(shots.length) }}</span>
+      <button v-if="selectedShots.length === 1" class="btn" @click="editing = selectedShots[0] ?? null"><Pencil :size="15" />{{ t.editor.open }}</button>
       <button v-if="selectedShots.length" class="btn btn-danger" @click="deleting = selectedShots">
         <Trash2 :size="15" />{{ t.common.delete }} ({{ selectedShots.length }})
       </button>
@@ -141,7 +152,7 @@ async function confirmDelete() {
       </ul>
     </div>
     <MarqueeBox :box="box" />
-    <MediaActions v-if="context" :item="mediaRef(context.shot)" :x="context.x" :y="context.y" :shared="shared" @close="context = null" @preview="viewing = context!.index" @changed="load" />
+    <MediaActions v-if="context" :item="mediaRef(context.shot)" :x="context.x" :y="context.y" :shared="shared" @close="context = null" @preview="viewing = context!.index" @edit="editing = context!.shot" @changed="load" />
 
     <ScreenshotViewer
       v-if="viewing !== null"
@@ -149,9 +160,11 @@ async function confirmDelete() {
       @update:index="viewing = $event"
       :shots="shots"
       @open="openShot"
+      @edit="editing = $event"
       @delete="deleting = [$event]"
       @close="viewing = null"
     />
+    <ScreenshotEditor v-if="editing" :item="{ ...mediaRef(editing), path: editing.path }" @close="editing = null" @saved="reloadEdited" />
 
     <ConfirmDialog
       v-if="deleting.length"

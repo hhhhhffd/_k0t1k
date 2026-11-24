@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, ExternalLink, Trash2, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, ExternalLink, Pencil, Trash2, X } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import * as api from '../../api/commands'
 import type { Screenshot } from '../../api/types'
@@ -7,7 +7,7 @@ import { t } from '../../i18n'
 import { formatBytes, formatRelative } from '../../utils/format'
 
 const props = defineProps<{ shots: Screenshot[]; index: number }>()
-const emit = defineEmits<{ close: []; 'update:index': [index: number]; open: [shot: Screenshot]; delete: [shot: Screenshot] }>()
+const emit = defineEmits<{ close: []; 'update:index': [index: number]; open: [shot: Screenshot]; edit: [shot: Screenshot]; delete: [shot: Screenshot] }>()
 
 const shot = computed(() => props.shots[props.index])
 const step = (delta: number) => {
@@ -37,6 +37,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             {{ index + 1 }} / {{ shots.length }} · {{ formatBytes(shot.size) }} · {{ formatRelative(new Date(shot.modified).toISOString()) }}
           </p>
         </div>
+        <button class="btn" @click="emit('edit', shot)"><Pencil :size="15" />{{ t.editor.open }}</button>
         <button class="btn" @click="emit('open', shot)"><ExternalLink :size="15" />{{ t.shots.open }}</button>
         <button class="btn btn-danger" @click="emit('delete', shot)"><Trash2 :size="15" />{{ t.common.delete }}</button>
         <button class="btn btn-ghost btn-icon text-white" :aria-label="t.common.closeLabel" @click="emit('close')"><X :size="18" /></button>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ExternalLink, FolderOpen, RefreshCw, X } from '@lucide/vue'
+import { ExternalLink, FolderOpen, Pencil, RefreshCw, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import * as api from '../api/commands'
 import type { MediaItem } from '../api/types'
@@ -8,6 +8,7 @@ import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
 import SelectMenu from '../components/SelectMenu.vue'
 import MediaActions from '../components/MediaActions.vue'
+import ScreenshotEditor from '../components/ScreenshotEditor.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
 import VideoThumbnail from '../components/VideoThumbnail.vue'
 
@@ -20,6 +21,7 @@ const type = ref('all')
 const instance = ref('all')
 const selected = ref<MediaItem | null>(null)
 const preview = ref<MediaItem | null>(null)
+const editing = ref<MediaItem | null>(null)
 const previewPanel = ref<HTMLElement | null>(null)
 const typeOptions = computed(() => [
   { value: 'all', label: t.gallery.allTypes },
@@ -85,6 +87,7 @@ onMounted(load)
     <div v-if="preview" ref="previewPanel" class="card flex flex-col gap-3 p-3">
       <div class="flex items-center gap-2">
         <span class="min-w-0 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
+        <button v-if="preview.kind === 'image'" class="btn" @click="editing = preview"><Pencil :size="15" />{{ t.editor.open }}</button>
         <button v-if="preview.kind === 'image'" class="btn" @click="openSelected"><ExternalLink :size="15" />{{ t.gallery.open }}</button>
         <button class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
       </div>
@@ -104,6 +107,7 @@ onMounted(load)
         </button>
       </li>
     </ul>
-    <MediaActions v-if="context" :item="context.item" :x="context.x" :y="context.y" :shared="context.item.instanceId === null" @close="context = null" @preview="view(context!.item)" @changed="changed" />
+    <MediaActions v-if="context" :item="context.item" :x="context.x" :y="context.y" :shared="context.item.instanceId === null" @close="context = null" @preview="view(context!.item)" @edit="editing = context!.item" @changed="changed" />
+    <ScreenshotEditor v-if="editing" :item="editing" @close="editing = null" @saved="load" />
   </section>
 </template>

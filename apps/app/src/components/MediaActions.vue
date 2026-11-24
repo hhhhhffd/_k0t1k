@@ -14,7 +14,7 @@ const props = defineProps<{
   y: number
   shared?: boolean
 }>()
-const emit = defineEmits<{ close: []; preview: []; changed: [] }>()
+const emit = defineEmits<{ close: []; preview: []; edit: []; changed: [] }>()
 const tasks = useTasksStore()
 const menuOpen = ref(true)
 const dialog = ref<'delete' | 'rename' | null>(null)
@@ -28,6 +28,9 @@ const valid = computed(() => {
 })
 const items = computed(() => [
   { label: t.gallery.preview, action: () => { emit('preview'); emit('close') } },
+  ...(props.item.source === 'screenshots' || props.item.source === 'sharedScreenshots' ? [
+    { label: t.editor.open, action: () => { emit('edit'); emit('close') } },
+  ] : []),
   { label: t.gallery.open, action: () => { void tasks.guard(() => api.openMedia(props.item)); emit('close') } },
   ...(api.isTauri && navigator.userAgent.includes('Windows') ? [
     { label: t.gallery.openWith, action: () => { void tasks.guard(() => api.openMediaWith(props.item)); emit('close') } },
