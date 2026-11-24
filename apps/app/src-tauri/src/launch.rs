@@ -172,6 +172,8 @@ struct SessionGuard {
     dir: PathBuf,
     log: GameLog,
     ended: bool,
+    /// Never remove files while a spawned game may still be using them.
+    safe_cleanup: bool,
 }
 
 impl SessionGuard {
@@ -179,12 +181,14 @@ impl SessionGuard {
     fn end(&mut self, message: &str, exit_code: Option<i32>) {
         self.ended = true;
         self.log.line("launcher", message);
-        // Windows may refuse to delete a loaded DLL while the process is still shutting down; the
-        // next launch of the instance removes what is left (see `remove_stale_sessions`).
-        match std::fs::remove_dir_all(&self.dir) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => tracing::warn!("cannot remove the session files {}: {error}", self.dir.display()),
+        if self.safe_cleanup {
+            match std::fs::remove_dir_all(&self.dir) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => tracing::warn!("cannot remove the session files {}: {error}", self.dir.display()),
+            }
+        } else {
+            tracing::warn!("keeping session files because the game may still be running: {}", self.dir.display());
         }
         self.state.running().remove(&self.session_id);
         self.state.finish_log(self.session_id);
@@ -194,38 +198,20 @@ impl SessionGuard {
     }
 }
 
-/// Removes the files of sessions that no longer run (left by a crash or by a failed removal), keeping
-/// those of live sessions, which includes the ones still preparing.
-async fn remove_stale_sessions(state: &AppState, instance: &Instance, log: &GameLog) {
-    let sessions_dir = instance.sessions_dir(&state.paths);
-    let mut entries = match tokio::fs::read_dir(&sessions_dir).await {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => return log.line("launcher", &tr_fmt!("Cannot read {}: {error}", "Не удалось просмотреть {}: {error}", sessions_dir.display())),
-    };
-    loop {
-        let entry = match entries.next_entry().await {
-            Ok(Some(entry)) => entry,
-            Ok(None) => return,
-            Err(error) => return log.line("launcher", &tr_fmt!("Cannot read {}: {error}", "Не удалось просмотреть {}: {error}", sessions_dir.display())),
-        };
-        let live = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<SessionId>().ok())
-            .is_some_and(|id| state.running().contains_key(&id));
-        if live {
-            continue;
-        }
-        let path = entry.path();
-        let removed = match entry.file_type().await {
-            Ok(kind) if kind.is_dir() => tokio::fs::remove_dir_all(&path).await,
-            _ => tokio::fs::remove_file(&path).await,
-        };
-        if let Err(error) = removed {
-            tracing::warn!("cannot remove stale session files {}: {error}", path.display());
+/// Previous launcher runs may have left a game alive. Never reuse or remove their files without
+/// proving the process has exited; reserve a new directory atomically instead.
+fn create_session_dir(parent: &Path, session_id: SessionId) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(parent)?;
+    for suffix in 0..u64::MAX {
+        let name = if suffix == 0 { session_id.to_string() } else { format!("{session_id}-{suffix}") };
+        let path = parent.join(name);
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
         }
     }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no available session directory"))
 }
 
 impl Drop for SessionGuard {
@@ -261,7 +247,17 @@ async fn run_session(
     let post_exit = settings.commands.post_exit.clone();
     let progress = progress_fn(&app, &task, &title);
     let log = GameLog::new(&app, &state, session_id);
-    let dir = instance.sessions_dir(&state.paths).join(session_id.to_string());
+    let dir = match create_session_dir(&instance.sessions_dir(&state.paths), session_id) {
+        Ok(dir) => dir,
+        Err(error) => {
+            log.line("launcher", &tr_fmt!("Cannot create session directory: {error}", "Не удалось создать каталог сессии: {error}"));
+            let number = state.session_number(session_id).unwrap_or(1);
+            state.running().remove(&session_id);
+            state.finish_log(session_id);
+            events::instance_state(&app, session_id, &id, number, RunState::Stopped, None);
+            return;
+        }
+    };
     let mut session = SessionGuard {
         app: app.clone(),
         state: state.clone(),
@@ -271,6 +267,7 @@ async fn run_session(
         dir: dir.clone(),
         log: log.clone(),
         ended: false,
+        safe_cleanup: true,
     };
 
     // Dropping `prepare` on a kill also stops its downloads and kills a running pre-launch hook.
@@ -317,6 +314,7 @@ async fn run_session(
         Ok(handle) => handle,
         Err(error) => return session.end(&tr_fmt!("Cannot start the game: {}", "Не удалось запустить игру: {}", AppError::from(error)), None),
     };
+    session.safe_cleanup = false;
     let started_at = Utc::now();
     let spawned_at = SystemTime::now();
     let killed_at_spawn = {
@@ -345,7 +343,10 @@ async fn run_session(
     }
 
     let exit_code = match handle.wait().await {
-        Ok(code) => code,
+        Ok(code) => {
+            session.safe_cleanup = true;
+            code
+        }
         Err(error) => {
             log.line("launcher", &tr_fmt!("Cannot wait for the game to end: {error}", "Не удалось дождаться завершения игры: {error}"));
             None
@@ -459,7 +460,6 @@ async fn prepare(
     drop(installing);
     client::link_mods(&game_dir, &profile.client_files)?;
 
-    remove_stale_sessions(state, instance, log).await;
     // The argfile is written next to this directory, so it belongs to the session as well.
     let natives_dir = session_dir.join("natives");
     extract_natives(paths, &profile, &natives_dir).await?;
@@ -542,5 +542,23 @@ async fn run_hook(name: &str, command_line: &str, game_dir: &Path) -> CommandRes
         Ok(())
     } else {
         Err(AppError::new(format!("the {name} command failed with {status}")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_directory_never_reuses_existing_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = temp.path().join("1");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("natives"), b"in use").unwrap();
+        let first = create_session_dir(temp.path(), 1).unwrap();
+        let second = create_session_dir(temp.path(), 1).unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, old);
+        assert_eq!(std::fs::read(old.join("natives")).unwrap(), b"in use");
     }
 }
