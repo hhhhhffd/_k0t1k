@@ -10,6 +10,7 @@ import { useMarquee } from '../../utils/useMarquee'
 import { useViewMode } from '../../utils/useViewMode'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import MarqueeBox from '../MarqueeBox.vue'
+import MediaActions from '../MediaActions.vue'
 import ViewToggle from '../ViewToggle.vue'
 import ScreenshotViewer from './ScreenshotViewer.vue'
 
@@ -23,14 +24,22 @@ const deleting = ref<Screenshot[]>([])
 const view = useViewMode('screenshots', 'tiles')
 const selected = ref(new Set<string>())
 const selectedShots = computed(() => shots.value.filter((s) => selected.value.has(s.fileName)))
+const context = ref<{ shot: Screenshot; index: number; x: number; y: number } | null>(null)
+const mediaRef = (shot: Screenshot) => ({ source: 'screenshots' as const, instanceId: props.instanceId, fileName: shot.fileName })
+function showContext(index: number, event: MouseEvent | KeyboardEvent) {
+  event.preventDefault()
+  const shot = shots.value[index]!
+  selected.value = new Set([shot.fileName])
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const mouse = event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0)
+  context.value = { shot, index, x: mouse ? event.clientX : rect.left, y: mouse ? event.clientY : rect.bottom }
+}
+function contextKey(index: number, event: KeyboardEvent) {
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showContext(index, event)
+}
 
-/** A plain click opens the viewer; with Ctrl/Shift, or once something is selected, it selects instead. */
 function onShotClick(index: number, e: MouseEvent) {
   const name = shots.value[index]!.fileName
-  if (!(e.ctrlKey || e.metaKey || e.shiftKey || selected.value.size)) {
-    viewing.value = index
-    return
-  }
   const next = new Set(e.ctrlKey || e.metaKey || e.shiftKey ? selected.value : [])
   if (e.shiftKey && anchor !== null) {
     const [from, to] = [anchor, index].sort((a, b) => a - b)
@@ -67,14 +76,14 @@ onMounted(load)
 watch(() => props.instanceId, load)
 
 const openFolder = () => tasks.guard(() => api.openScreenshotsFolder(props.instanceId))
-const openShot = (shot: Screenshot) => tasks.guard(() => api.openScreenshot(props.instanceId, shot.fileName))
+const openShot = (shot: Screenshot) => tasks.guard(() => api.openMedia(mediaRef(shot)))
 
 async function confirmDelete() {
   const doomed = deleting.value
   deleting.value = []
   if (!doomed.length) return
   await tasks.guard(async () => {
-    for (const shot of doomed) await api.deleteScreenshot(props.instanceId, shot.fileName)
+    for (const shot of doomed) await api.deleteMedia(mediaRef(shot))
   })
   // Reload even after a failure: the shots deleted before it must leave the grid and the selection.
   await load()
@@ -110,8 +119,12 @@ async function confirmDelete() {
             :data-select-key="s.fileName"
             class="card group w-full cursor-pointer overflow-hidden text-left transition-colors hover:border-accent/60"
             :class="[view === 'tiles' ? 'block' : 'flex items-center gap-3 p-1.5', selected.has(s.fileName) ? '!border-accent !bg-accent/15' : '']"
+            :aria-pressed="selected.has(s.fileName)"
             @click="onShotClick(i, $event)"
-            @keydown.enter.self="viewing = i"
+            @dblclick="viewing = i"
+            @keydown.enter.self.prevent="viewing = i"
+            @keydown="contextKey(i, $event)"
+            @contextmenu="showContext(i, $event)"
           >
             <template v-if="view === 'tiles'">
               <img :src="api.fileUrl(s.path)" :alt="s.fileName" loading="lazy" decoding="async" class="aspect-video w-full bg-raised object-cover" />
@@ -128,6 +141,7 @@ async function confirmDelete() {
       </ul>
     </div>
     <MarqueeBox :box="box" />
+    <MediaActions v-if="context" :item="mediaRef(context.shot)" :x="context.x" :y="context.y" :shared="shared" @close="context = null" @preview="viewing = context!.index" @changed="load" />
 
     <ScreenshotViewer
       v-if="viewing !== null"
@@ -142,7 +156,7 @@ async function confirmDelete() {
     <ConfirmDialog
       v-if="deleting.length"
       :title="deleting.length > 1 ? t.shots.deleteMany(deleting.length) : t.shots.delete"
-      :text="deleting.map((s) => s.fileName).join(', ')"
+      :text="`${deleting.map((s) => s.fileName).join(', ')}${shared ? ` — ${t.gallery.sharedDelete}` : ''}`"
       @confirm="confirmDelete"
       @close="deleting = []"
     />

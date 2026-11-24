@@ -6,6 +6,8 @@ import type { MediaItem } from '../api/types'
 import { t } from '../i18n'
 import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
+import SelectMenu from '../components/SelectMenu.vue'
+import MediaActions from '../components/MediaActions.vue'
 
 const instances = useInstancesStore()
 const tasks = useTasksStore()
@@ -15,6 +17,28 @@ const error = ref('')
 const type = ref('all')
 const instance = ref('all')
 const selected = ref<MediaItem | null>(null)
+const preview = ref<MediaItem | null>(null)
+const typeOptions = computed(() => [
+  { value: 'all', label: t.gallery.allTypes },
+  { value: 'image', label: t.gallery.images },
+  { value: 'video', label: t.gallery.videos },
+])
+const instanceOptions = computed(() => [
+  { value: 'all', label: t.gallery.allInstances },
+  { value: 'shared', label: t.gallery.shared },
+  ...instances.instances.map((item) => ({ value: item.id, label: item.name })),
+])
+const context = ref<{ item: MediaItem; x: number; y: number } | null>(null)
+function showContext(item: MediaItem, event: MouseEvent | KeyboardEvent) {
+  event.preventDefault()
+  selected.value = item
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  context.value = { item, x: event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0) ? event.clientX : rect.left, y: event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0) ? event.clientY : rect.bottom }
+}
+function contextKey(item: MediaItem, event: KeyboardEvent) {
+  if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showContext(item, event)
+}
+async function changed() { preview.value = null; selected.value = null; await load() }
 const videoError = ref(false)
 const filtered = computed(() => items.value.filter((item) =>
   (type.value === 'all' || item.kind === type.value) &&
@@ -27,8 +51,8 @@ async function load() {
   catch (e) { error.value = String(e) }
   finally { loading.value = false }
 }
-function view(item: MediaItem) { selected.value = item; videoError.value = false }
-function openSelected() { if (selected.value) void tasks.guard(() => api.openMedia(selected.value!)) }
+function view(item: MediaItem) { selected.value = item; preview.value = item; videoError.value = false }
+function openSelected() { if (preview.value) void tasks.guard(() => api.openMedia(preview.value!)) }
 function openShared(source: 'sharedScreenshots' | 'sharedVideos') { void tasks.guard(() => api.openMediaFolder(source)) }
 onMounted(load)
 </script>
@@ -42,25 +66,18 @@ onMounted(load)
       <button class="btn btn-icon" :aria-label="t.gallery.retry" @click="load"><RefreshCw :size="15" /></button>
     </div>
     <div class="flex flex-wrap gap-2">
-      <label class="sr-only" for="gallery-type">{{ t.gallery.allTypes }}</label>
-      <select id="gallery-type" v-model="type" class="input !w-auto">
-        <option value="all">{{ t.gallery.allTypes }}</option><option value="image">{{ t.gallery.images }}</option><option value="video">{{ t.gallery.videos }}</option>
-      </select>
-      <label class="sr-only" for="gallery-instance">{{ t.gallery.allInstances }}</label>
-      <select id="gallery-instance" v-model="instance" class="input !w-auto">
-        <option value="all">{{ t.gallery.allInstances }}</option><option value="shared">{{ t.gallery.shared }}</option>
-        <option v-for="item in instances.instances" :key="item.id" :value="item.id">{{ item.name }}</option>
-      </select>
+      <SelectMenu v-model="type" class="w-44" :options="typeOptions" :aria-label="t.gallery.allTypes" />
+      <SelectMenu v-model="instance" class="w-44" :options="instanceOptions" :aria-label="t.gallery.allInstances" />
     </div>
-    <div v-if="selected" class="card flex flex-col gap-3 p-3">
+    <div v-if="preview" class="card flex flex-col gap-3 p-3">
       <div class="flex items-center gap-2">
-        <span class="min-w-0 flex-1 truncate font-semibold">{{ selected.fileName }}</span>
+        <span class="min-w-0 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
         <button class="btn" @click="openSelected"><ExternalLink :size="15" />{{ t.gallery.open }}</button>
-        <button class="btn btn-icon" :aria-label="t.common.close" @click="selected = null"><X :size="16" /></button>
+        <button class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
       </div>
-      <img v-if="selected.kind === 'image'" :src="api.fileUrl(selected.path)" :alt="selected.fileName" class="max-h-[65vh] w-full object-contain" />
+      <img v-if="preview.kind === 'image'" :src="api.fileUrl(preview.path)" :alt="preview.fileName" class="max-h-[65vh] w-full object-contain" />
       <template v-else>
-        <video :key="selected.path" :src="api.fileUrl(selected.path)" controls class="max-h-[65vh] w-full" @error="videoError = true" />
+        <video :key="preview.path" :src="api.fileUrl(preview.path)" controls class="max-h-[65vh] w-full" @error="videoError = true" />
         <p v-if="videoError" role="alert" class="text-muted">{{ t.gallery.videoError }}</p>
       </template>
     </div>
@@ -69,7 +86,7 @@ onMounted(load)
     <p v-else-if="!filtered.length" class="py-10 text-center text-faint">{{ t.gallery.empty }}</p>
     <ul v-else class="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2.5">
       <li v-for="item in filtered" :key="`${item.source}:${item.instanceId}:${item.fileName}`">
-        <button class="card group block w-full overflow-hidden text-left hover:border-accent/60" @click="view(item)">
+        <button class="card group block w-full overflow-hidden text-left hover:border-accent/60" :class="selected === item ? '!border-accent !bg-accent/15' : ''" :aria-pressed="selected === item" @click="selected = item" @dblclick="view(item)" @keydown.enter.prevent="view(item)" @keydown="contextKey(item, $event)" @contextmenu="showContext(item, $event)">
           <img v-if="item.kind === 'image'" :src="api.fileUrl(item.path)" :alt="item.fileName" loading="lazy" class="aspect-video w-full bg-raised object-cover" />
           <span v-else class="flex aspect-video items-center justify-center bg-raised"><Film :size="32" class="text-faint" /></span>
           <span class="block truncate px-2 pt-1.5 text-[12px]">{{ item.fileName }}</span>
@@ -77,5 +94,6 @@ onMounted(load)
         </button>
       </li>
     </ul>
+    <MediaActions v-if="context" :item="context.item" :x="context.x" :y="context.y" :shared="context.item.instanceId === null" @close="context = null" @preview="view(context!.item)" @changed="changed" />
   </section>
 </template>

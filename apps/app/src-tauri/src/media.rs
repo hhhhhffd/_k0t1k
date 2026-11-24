@@ -56,7 +56,9 @@ fn valid_name(name: &str) -> bool {
     matches!(
         (parts.next(), parts.next()),
         (Some(Component::Normal(_)), None)
-    ) && !name.contains(['/', '\\', ':'])
+    ) && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !name.chars().any(char::is_control)
+        && !name.ends_with(['.', ' '])
 }
 
 fn valid_extension(path: &Path, source: MediaSource) -> bool {
@@ -79,7 +81,7 @@ fn link_like(metadata: &std::fs::Metadata) -> bool {
 }
 
 // A linked source folder is accepted only when it resolves to the corresponding shared folder.
-fn validated_folder(folder: &Path, shared: &Path) -> k0t1k_core::Result<Option<PathBuf>> {
+pub(crate) fn validated_folder(folder: &Path, shared: &Path) -> k0t1k_core::Result<Option<PathBuf>> {
     let metadata = match std::fs::symlink_metadata(folder) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -217,20 +219,18 @@ async fn source_folder(
     }
 }
 
-#[tauri::command]
-pub async fn open_media(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub(crate) async fn media_path(
+    state: &AppState,
     source: MediaSource,
     instance_id: Option<String>,
     file_name: String,
-) -> CommandResult<()> {
+) -> CommandResult<PathBuf> {
     if !valid_name(&file_name) || !valid_extension(Path::new(&file_name), source) {
         return Err(AppError::new("invalid media file name"));
     }
-    let folder = source_folder(&state, source, instance_id).await?;
+    let folder = source_folder(state, source, instance_id).await?;
     let shared = state.paths.shared_dir().join(source.folder());
-    let path = blocking(move || {
+    blocking(move || {
         let folder = validated_folder(&folder, &shared)?
             .ok_or_else(|| Error::Other("invalid media folder".into()))?;
         let path = folder.join(file_name);
@@ -243,9 +243,58 @@ pub async fn open_media(
         }
         Ok(path)
     })
-    .await?;
-    app.opener()
-        .open_path(path.display().to_string(), None::<&str>)?;
+    .await
+}
+
+#[tauri::command]
+pub async fn open_media(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    source: MediaSource,
+    instance_id: Option<String>,
+    file_name: String,
+) -> CommandResult<()> {
+    let path = media_path(&state, source, instance_id, file_name).await?;
+    app.opener().open_path(path.display().to_string(), None::<&str>)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reveal_media(
+    state: State<'_, AppState>, source: MediaSource, instance_id: Option<String>, file_name: String,
+) -> CommandResult<()> {
+    let path = media_path(&state, source, instance_id, file_name).await?;
+    tauri_plugin_opener::reveal_item_in_dir(path)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_media(
+    state: State<'_, AppState>, source: MediaSource, instance_id: Option<String>, file_name: String,
+) -> CommandResult<()> {
+    let path = media_path(&state, source, instance_id, file_name).await?;
+    blocking(move || std::fs::remove_file(&path).at(&path)).await
+}
+
+#[tauri::command]
+pub async fn rename_media(
+    state: State<'_, AppState>, source: MediaSource, instance_id: Option<String>, file_name: String, new_name: String,
+) -> CommandResult<()> {
+    if !valid_name(&new_name) || !valid_extension(Path::new(&new_name), source) {
+        return Err(AppError::new("invalid media file name"));
+    }
+    let path = media_path(&state, source, instance_id, file_name).await?;
+    blocking(move || rename_no_clobber(&path, &new_name)).await
+}
+
+fn rename_no_clobber(path: &Path, new_name: &str) -> k0t1k_core::Result<()> {
+    let destination = path.with_file_name(new_name);
+    // Creating a hard link fails atomically if the destination already exists.
+    std::fs::hard_link(path, &destination).at(&destination)?;
+    if let Err(error) = std::fs::remove_file(path) {
+        std::fs::remove_file(&destination).at(&destination)?;
+        return Err(error).at(path);
+    }
     Ok(())
 }
 
@@ -271,6 +320,23 @@ pub async fn open_media_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rename_does_not_overwrite_existing_files() {
+        let dir = std::env::temp_dir().join(format!("k0t1k-media-rename-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("source.png");
+        let destination = dir.join("destination.png");
+        std::fs::write(&source, b"source").unwrap();
+        std::fs::write(&destination, b"destination").unwrap();
+        assert!(rename_no_clobber(&source, "destination.png").is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"source");
+        assert_eq!(std::fs::read(&destination).unwrap(), b"destination");
+        rename_no_clobber(&source, "renamed.png").unwrap();
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(dir.join("renamed.png")).unwrap(), b"source");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn formats_names_and_duplicate_folders() {
         assert!(valid_name("image.png"));
