@@ -3,7 +3,7 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { AppWindow, Bug, Check, Download, Coffee, ExternalLink, FolderOpen, FolderSync, HardDrive, Info, Link, MemoryStick, Palette, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, Trash2, Zap } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { clearOverlayHistory, createShortcuts, deleteManagedJava, getSystemInfo, getUninstallPlan, isTauri, listManagedJava, listManagedJavaUsage, openDataDir, openLauncherFolder, openSharedFolder, setDataDir, uninstall } from '../api/commands'
+import { clearOverlayHistory, clearProxyAuth, createShortcuts, deleteManagedJava, getSystemInfo, getUninstallPlan, isTauri, listManagedJava, listManagedJavaUsage, openDataDir, openLauncherFolder, openSharedFolder, proxyAuthStatus, saveProxyAuth, setDataDir, uninstall } from '../api/commands'
 import { type JavaInstall, type ManagedJavaUsage, SHARED_FOLDERS, type SharedFolder, type SystemInfo, type UninstallPlan } from '../api/types'
 import mascot from '../assets/mascot.png'
 import CommandFields from '../components/fields/CommandFields.vue'
@@ -100,6 +100,61 @@ const restartNeeded = ref(false)
 const uninstallPlan = ref<UninstallPlan | null>(null)
 
 const s = computed(() => store.settings)
+const proxyTypes = [{ value: 'http', label: 'HTTP' }, { value: 'socks5', label: 'SOCKS5' }]
+const emptyProxyType = ref('http')
+const proxyType = computed({
+  get: () => s.value?.proxy.endpoint ? (s.value.proxy.endpoint.startsWith('socks5://') ? 'socks5' : 'http') : emptyProxyType.value,
+  set: (kind: string) => {
+    if (!s.value || !proxyTypes.some((type) => type.value === kind)) return
+    emptyProxyType.value = kind
+    if (s.value.proxy.endpoint) s.value.proxy.endpoint = `${kind}://${proxyAddress.value}`
+  },
+})
+const proxyAddress = computed({
+  get: () => s.value?.proxy.endpoint.replace(/^(http|socks5):\/\//, '') ?? '',
+  set: (value: string) => {
+    if (!s.value) return
+    s.value.proxy.endpoint = !value ? '' : value.includes('://') ? value : `${proxyType.value}://${value}`
+  },
+})
+const authSupported = ref(false)
+const authEndpoint = ref('')
+const proxyUsername = ref('')
+const proxyPassword = ref('')
+const savingProxyAuth = ref(false)
+const authenticatedProxy = computed(() => !!authEndpoint.value && s.value?.proxy.endpoint === authEndpoint.value)
+
+async function checkProxyAuth() {
+  const endpoint = s.value?.proxy.endpoint ?? ''
+  const status = await tasks.guard(proxyAuthStatus)
+  if (!status) return
+  authSupported.value = status.supported
+  authEndpoint.value = status.configured ? endpoint : ''
+}
+watch(section, (id) => { if (id === 'network') void checkProxyAuth() }, { immediate: true })
+
+async function updateProxyAuth(clear = false) {
+  if (savingProxyAuth.value || !s.value) return
+  const endpoint = s.value.proxy.endpoint
+  savingProxyAuth.value = true
+  try {
+    const done = await tasks.guard(async () => {
+      if (clear) await clearProxyAuth()
+      else {
+        await store.save()
+        await saveProxyAuth(endpoint, proxyUsername.value, proxyPassword.value)
+      }
+      return true
+    })
+    if (done) {
+      authEndpoint.value = clear ? '' : endpoint
+      proxyUsername.value = ''
+      proxyPassword.value = ''
+      tasks.toast(t.settings.proxyRestart, 'ok')
+    }
+  } finally { savingProxyAuth.value = false }
+}
+
 const themeTiles = computed(() => [
   ...THEMES.map((th) => ({ id: th.id as string, label: th.label, base: th.id, vars: {} as Record<string, string> })),
   ...[...(s.value?.ui.customThemes ?? []), ...store.themeFiles].map((c) => ({ id: c.id, label: c.name, base: c.base, vars: themeVars(c.colors) })),
@@ -290,13 +345,31 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
           <ToggleSwitch v-model="s.proxy.enabled" :label="t.settings.proxyEnable" />
           <span class="font-medium">{{ t.settings.proxyEnable }}</span>
         </label>
-        <label class="flex flex-col gap-1">
-          <span class="font-medium">{{ t.settings.proxyEndpoint }}</span>
-          <input v-model.trim="s.proxy.endpoint" class="input font-mono" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false" />
-          <span class="text-[12px] text-faint">{{ t.settings.proxyHint }}</span>
-        </label>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_1fr]">
+          <div class="flex flex-col gap-1">
+            <span class="font-medium">{{ t.settings.proxyType }}</span>
+            <SelectMenu v-model="proxyType" :options="proxyTypes" :aria-label="t.settings.proxyType" />
+          </div>
+          <label class="flex flex-col gap-1">
+            <span class="font-medium">{{ t.settings.proxyEndpoint }}</span>
+            <input v-model.trim="proxyAddress" class="input font-mono" placeholder="127.0.0.1:7890" autocomplete="off" spellcheck="false" />
+          </label>
+        </div>
+        <p class="text-[12px] text-faint">{{ t.settings.proxyHint }}</p>
+        <div v-if="authSupported" class="flex flex-col gap-2 rounded-lg border border-line p-3">
+          <p class="font-medium">{{ t.settings.proxyAuthentication }} <span v-if="authenticatedProxy" class="badge badge-ok">{{ t.settings.proxyAuthSaved }}</span></p>
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label class="flex flex-col gap-1"><span>{{ t.settings.proxyUsername }}</span><input v-model="proxyUsername" autocomplete="off" class="input" /></label>
+            <label class="flex flex-col gap-1"><span>{{ t.settings.proxyPassword }}</span><input v-model="proxyPassword" type="password" autocomplete="new-password" class="input" /></label>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button class="btn" :disabled="savingProxyAuth || !s.proxy.endpoint || !proxyUsername || !proxyPassword" @click="updateProxyAuth()">{{ t.settings.saveProxyAuth }}</button>
+            <button v-if="authenticatedProxy" class="btn btn-ghost" :disabled="savingProxyAuth" @click="updateProxyAuth(true)">{{ t.settings.clearProxyAuth }}</button>
+          </div>
+          <p class="text-[12px] text-faint">{{ t.settings.proxyAuthHint }}</p>
+        </div>
         <label class="flex items-start gap-3">
-          <input v-model="s.proxy.passToMinecraft" type="checkbox" :disabled="!s.proxy.enabled" />
+          <input v-model="s.proxy.passToMinecraft" type="checkbox" :disabled="!s.proxy.enabled || authenticatedProxy" />
           <span><span class="block font-medium">{{ t.settings.proxyMinecraft }}</span><span class="text-[12px] text-faint">{{ t.settings.proxyMinecraftHint }}</span></span>
         </label>
         <p class="text-[12px] text-muted">{{ t.settings.proxyRestart }}</p>

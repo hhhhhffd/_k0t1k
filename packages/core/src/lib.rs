@@ -22,6 +22,7 @@ pub mod placement;
 pub mod plugins;
 pub mod profile;
 pub mod progress;
+pub mod proxy_auth;
 pub mod scancache;
 pub mod settings;
 pub mod update;

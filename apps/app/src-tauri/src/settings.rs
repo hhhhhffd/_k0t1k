@@ -68,6 +68,42 @@ pub async fn save_settings(app: AppHandle, state: State<'_, AppState>, settings:
     Ok(())
 }
 
+#[derive(Serialize)]
+pub struct ProxyAuthStatus {
+    supported: bool,
+    configured: bool,
+}
+
+#[tauri::command]
+pub async fn proxy_auth_status(state: State<'_, AppState>) -> CommandResult<ProxyAuthStatus> {
+    let paths = state.paths.clone();
+    blocking(move || {
+        let proxy = GlobalSettings::load(&paths)?.proxy;
+        Ok(ProxyAuthStatus {
+            supported: k0t1k_core::proxy_auth::supported(),
+            configured: k0t1k_core::proxy_auth::load(&paths, &proxy)?.is_some(),
+        })
+    }).await
+}
+
+#[tauri::command]
+pub async fn save_proxy_auth(state: State<'_, AppState>, endpoint: String, username: String, password: String) -> CommandResult<()> {
+    let paths = state.paths.clone();
+    blocking(move || {
+        let proxy = GlobalSettings::load(&paths)?.proxy;
+        if proxy.endpoint != endpoint {
+            return Err(k0t1k_core::Error::Other("the proxy address changed; save the settings and try again".into()));
+        }
+        k0t1k_core::proxy_auth::save(&paths, &proxy, k0t1k_core::proxy_auth::ProxyAuth { username, password })
+    }).await
+}
+
+#[tauri::command]
+pub async fn clear_proxy_auth(state: State<'_, AppState>) -> CommandResult<()> {
+    let paths = state.paths.clone();
+    blocking(move || k0t1k_core::proxy_auth::clear(&paths)).await
+}
+
 #[tauri::command]
 pub fn get_system_info(app: AppHandle, state: State<'_, AppState>) -> SystemInfo {
     SystemInfo {

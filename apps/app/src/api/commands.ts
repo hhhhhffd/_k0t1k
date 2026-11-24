@@ -350,6 +350,10 @@ export const deleteManagedJava = (dir: string) => call<void>('delete_managed_jav
 
 // ---- settings / system ----
 export const getSettings = () => call<GlobalSettings>('get_settings')
+export const proxyAuthStatus = () => call<{ supported: boolean; configured: boolean }>('proxy_auth_status')
+export const saveProxyAuth = (endpoint: string, username: string, password: string) =>
+  call<void>('save_proxy_auth', { endpoint, username, password })
+export const clearProxyAuth = () => call<void>('clear_proxy_auth')
 export const saveSettings = (settings: GlobalSettings) => call<void>('save_settings', { settings })
 export const getSystemInfo = () => call<SystemInfo>('get_system_info')
 export const checkForUpdate = (force: boolean) => call<UpdateStatus>('check_for_update', { force })

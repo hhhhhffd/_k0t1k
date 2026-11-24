@@ -680,6 +680,7 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       return undefined
     }
     case 'get_settings': return clone(settings)
+    case 'proxy_auth_status': return { supported: false, configured: false }
     case 'save_settings': {
       // Like the backend, the onboarding record belongs to its own commands
       const { onboarding } = settings

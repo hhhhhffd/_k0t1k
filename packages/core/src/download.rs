@@ -18,12 +18,21 @@ pub fn http_client() -> reqwest::Client {
 }
 
 pub fn http_client_with_proxy(proxy: &crate::settings::ProxySettings) -> Result<reqwest::Client> {
+    http_client_with_proxy_auth(proxy, None)
+}
+
+pub fn http_client_with_proxy_auth(proxy: &crate::settings::ProxySettings, auth: Option<&crate::proxy_auth::ProxyAuth>) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder().user_agent(USER_AGENT);
     if proxy.enabled {
         let endpoint = proxy.endpoint()?.ok_or_else(|| Error::Other("Proxy endpoint is required".into()))?;
-        builder = builder.proxy(reqwest::Proxy::all(endpoint.as_str()).map_err(|e| Error::Other(format!("Invalid proxy: {e}")))?);
+        let mut intercept = reqwest::Proxy::all(endpoint.as_str()).map_err(|_| Error::Other("Cannot configure the proxy".into()))?;
+        if let Some(auth) = auth {
+            auth.validate()?;
+            intercept = intercept.basic_auth(&auth.username, &auth.password);
+        }
+        builder = builder.proxy(intercept);
     }
-    builder.build().map_err(|e| Error::Other(format!("Cannot build HTTP client: {e}")))
+    builder.build().map_err(|_| Error::Other("Cannot build HTTP client".into()))
 }
 
 #[derive(Debug, Clone)]
@@ -247,7 +256,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn configured_http_proxy_receives_requests() {
+    async fn configured_http_proxy_receives_requests_with_auth() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = crate::settings::ProxySettings { enabled: true, endpoint: format!("http://{}", listener.local_addr().unwrap()), pass_to_minecraft: false };
@@ -255,25 +264,37 @@ mod tests {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0; 2048];
             let n = socket.read(&mut request).await.unwrap();
-            assert!(String::from_utf8_lossy(&request[..n]).starts_with("GET http://example.test/test HTTP/1.1"));
+            let request = String::from_utf8_lossy(&request[..n]);
+            assert!(request.starts_with("GET http://example.test/test HTTP/1.1"));
+            assert!(request.lines().any(|line| line.split_once(':').is_some_and(|(key, value)| {
+                key.eq_ignore_ascii_case("proxy-authorization") && value.trim() == "Basic dGVzdDpleGFtcGxl"
+            })));
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
         });
-        let response = http_client_with_proxy(&proxy).unwrap().get("http://example.test/test").send().await.unwrap();
+        let auth = crate::proxy_auth::ProxyAuth { username: "test".to_owned(), password: "example".to_owned() };
+        let response = http_client_with_proxy_auth(&proxy, Some(&auth)).unwrap().get("http://example.test/test").send().await.unwrap();
         assert_eq!(response.text().await.unwrap(), "ok");
         server.await.unwrap();
     }
 
     #[tokio::test]
-    async fn configured_socks5_proxy_receives_requests() {
+    async fn configured_socks5_proxy_receives_requests_with_auth() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = crate::settings::ProxySettings { enabled: true, endpoint: format!("socks5://{}", listener.local_addr().unwrap()), pass_to_minecraft: false };
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut greeting = [0; 3];
+            let mut greeting = [0; 2];
             socket.read_exact(&mut greeting).await.unwrap();
-            assert_eq!(greeting, [5, 1, 0]);
-            socket.write_all(&[5, 0]).await.unwrap();
+            assert_eq!(greeting[0], 5);
+            let mut methods = vec![0; greeting[1] as usize];
+            socket.read_exact(&mut methods).await.unwrap();
+            assert!(methods.contains(&2));
+            socket.write_all(&[5, 2]).await.unwrap();
+            let mut credentials = [0; 14];
+            socket.read_exact(&mut credentials).await.unwrap();
+            assert_eq!(&credentials, b"\x01\x04test\x07example");
+            socket.write_all(&[1, 0]).await.unwrap();
             let mut connect = [0; 10];
             socket.read_exact(&mut connect).await.unwrap();
             assert_eq!(&connect[..4], &[5, 1, 0, 1]);
@@ -283,7 +304,8 @@ mod tests {
             assert!(String::from_utf8_lossy(&request[..n]).starts_with("GET /test HTTP/1.1"));
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
         });
-        let response = http_client_with_proxy(&proxy).unwrap().get("http://127.0.0.1:4242/test").send().await.unwrap();
+        let auth = crate::proxy_auth::ProxyAuth { username: "test".to_owned(), password: "example".to_owned() };
+        let response = http_client_with_proxy_auth(&proxy, Some(&auth)).unwrap().get("http://127.0.0.1:4242/test").send().await.unwrap();
         assert_eq!(response.text().await.unwrap(), "ok");
         server.await.unwrap();
     }

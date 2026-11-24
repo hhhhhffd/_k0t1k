@@ -470,7 +470,14 @@ async fn prepare(
     }
 
     let mut extra_jvm_args = cmdline::split(&settings.jvm_args)?;
-    extra_jvm_args.extend(k0t1k_core::settings::GlobalSettings::load(paths)?.proxy.jvm_args()?);
+    let proxy = k0t1k_core::settings::GlobalSettings::load(paths)?.proxy;
+    if proxy.enabled && proxy.pass_to_minecraft {
+        if matches!(k0t1k_core::proxy_auth::load(paths, &proxy), Ok(None)) {
+            extra_jvm_args.extend(proxy.jvm_args()?);
+        } else {
+            log.line("launcher", tr("An authenticated proxy is only used by the launcher", "Прокси с авторизацией используется только лаунчером"));
+        }
+    }
     let (min_memory_mb, max_memory_mb) = if settings.memory.auto {
         let tuning = tune(total_memory_mib());
         log.line("launcher", &tr_fmt!("Memory picked automatically: {}-{} MiB", "Автоподбор памяти: {}-{} МиБ", tuning.min_mib, tuning.max_mib));
