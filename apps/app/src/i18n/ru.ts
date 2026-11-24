@@ -808,7 +808,7 @@ export const ru: Dictionary = {
     proxyEnable: 'Использовать прокси лаунчера',
     proxyType: 'Тип прокси',
     proxyEndpoint: 'Хост и порт',
-    proxyHint: 'Для Happ сначала подключитесь, затем укажите локальный HTTP или SOCKS5 адрес и порт из дополнительных настроек Happ.',
+    proxyHint: 'Укажите адрес и порт HTTP или SOCKS5 прокси, либо вставьте полный URL без логина и пароля.',
     proxyAuthentication: 'Авторизация на прокси',
     proxyUsername: 'Логин',
     proxyPassword: 'Пароль',

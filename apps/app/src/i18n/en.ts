@@ -807,7 +807,7 @@ export const en = {
     proxyEnable: 'Use a launcher proxy',
     proxyType: 'Proxy type',
     proxyEndpoint: 'Host and port',
-    proxyHint: 'For Happ, connect it first and use the local HTTP or SOCKS5 address and port shown in its advanced settings.',
+    proxyHint: 'Enter the HTTP or SOCKS5 proxy host and port, or paste the full URL without credentials.',
     proxyAuthentication: 'Proxy authentication',
     proxyUsername: 'Username',
     proxyPassword: 'Password',
