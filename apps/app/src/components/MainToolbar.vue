@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Check, ChevronDown, FolderOpen, Library, Plus, Search, Settings, User } from '@lucide/vue'
+import { Check, ChevronDown, FolderOpen, Images, Library, Plus, Search, Settings, User } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { openDataDir, openLauncherFolder, openSharedFolder } from '../api/commands'
@@ -89,6 +89,7 @@ async function pickAccount(id: string) {
   <div class="relative z-30 flex h-11 shrink-0 items-center gap-0.5 bg-surface px-1.5" :class="layout.toolbar === 'top' ? 'border-b border-line' : 'border-t border-line'">
     <GripHandle axis="y" class="mx-1" @dock="layout.toolbar = $event === 'start' ? 'top' : 'bottom'" />
     <button class="tool" :class="onLibrary ? 'tool-active' : ''" @click="router.push('/')"><UiIcon name="library" :icon="Library" :size="16" class="text-icon" />{{ t.nav.library }}</button>
+    <button class="tool" :class="route.name === 'gallery' ? 'tool-active' : ''" @click="router.push('/gallery')"><Images :size="16" class="text-icon" />{{ t.gallery.title }}</button>
     <div class="mx-1 h-5 w-px bg-line" />
     <button class="tool" @click="showCreate = true"><UiIcon name="add" :icon="Plus" :size="17" class="text-icon" />{{ t.toolbar.add }}</button>
     <button class="tool" @click="folderMenu = menuBelow($event)"><UiIcon name="folders" :icon="FolderOpen" :size="16" class="text-icon" />{{ t.toolbar.folders }}<ChevronDown :size="13" class="text-faint" /></button>
