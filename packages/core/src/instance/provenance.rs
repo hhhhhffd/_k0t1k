@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
-use super::{Instance, SharedFolder};
+use super::{Instance, InstanceManager, SharedFolder};
 use crate::error::{Error, IoContext, Result};
 use crate::paths::Paths;
 use crate::settings::write_json_atomic;
@@ -142,6 +142,83 @@ pub(super) fn fingerprint(path: &Path) -> Result<Option<String>> {
     Ok(hash_tree(path, None, 0)?.map(hex::encode))
 }
 
+fn shared_for(paths: &Paths, instance: &Instance, folder: SharedFolder) -> Result<Option<PathBuf>> {
+    if !folder.is_linked() || !instance.shared_folders.contains(&folder) {
+        return Ok(None);
+    }
+    let shared = paths.shared_dir().join(folder.dir_name());
+    let link = instance.game_dir(paths).join(folder.dir_name());
+    if !super::fsutil::is_link(&link)
+        || std::fs::canonicalize(&link).at(&link)? != std::fs::canonicalize(&shared).at(&shared)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(shared))
+}
+
+/// The original owner of the exact shared file, snapshotted before changing it. The instance
+/// initiating the change need not be the owner.
+pub struct SharedFileOwner {
+    game: PathBuf,
+    shared: PathBuf,
+    folder: SharedFolder,
+    name: String,
+}
+
+pub fn file_owner(
+    manager: &InstanceManager,
+    instance: &Instance,
+    folder: SharedFolder,
+    name: &str,
+) -> Result<Option<SharedFileOwner>> {
+    if !plain(name) {
+        return Ok(None);
+    }
+    let Some(shared) = shared_for(manager.paths(), instance, folder)? else {
+        return Ok(None);
+    };
+    let Some(digest) = fingerprint(&shared.join(name))? else {
+        return Ok(None);
+    };
+    let mut owner = None;
+    for candidate in manager.list()?.instances {
+        let game = candidate.game_dir(manager.paths());
+        if owned(&game, folder)?.get(name) == Some(&digest) {
+            if owner.is_some() {
+                return Ok(None);
+            }
+            owner = Some(SharedFileOwner {
+                game,
+                shared: shared.clone(),
+                folder,
+                name: name.to_owned(),
+            });
+        }
+    }
+    Ok(owner)
+}
+
+impl SharedFileOwner {
+    /// Update the original owner's ledger after a successful edit, or remove the entry on deletion.
+    pub fn after_edit(self, new_name: Option<&str>) -> Result<()> {
+        let new_entry = match new_name.filter(|name| plain(name)) {
+            Some(name) => {
+                fingerprint(&self.shared.join(name))?.map(|digest| (name.to_owned(), digest))
+            }
+            None => None,
+        };
+        let _lock = LEDGER
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let path = ledger_path(&self.game)?;
+        let mut ledger = load(&path)?;
+        let entries = ledger.entry(self.folder).or_default();
+        entries.remove(&self.name);
+        entries.extend(new_entry);
+        write_json_atomic(&path, &ledger)
+    }
+}
+
 /// Record only genuinely new files created through a known instance, never an overwrite or a
 /// file found by scanning a shared directory.
 pub fn record_shared_files<'a>(
@@ -150,17 +227,10 @@ pub fn record_shared_files<'a>(
     folder: SharedFolder,
     files: impl IntoIterator<Item = &'a str>,
 ) -> Result<()> {
-    if !folder.is_linked() || !instance.shared_folders.contains(&folder) {
+    let Some(shared) = shared_for(paths, instance, folder)? else {
         return Ok(());
-    }
-    let shared = paths.shared_dir().join(folder.dir_name());
+    };
     let game = instance.game_dir(paths);
-    let link = game.join(folder.dir_name());
-    if !super::fsutil::is_link(&link)
-        || std::fs::canonicalize(&link).at(&link)? != std::fs::canonicalize(&shared).at(&shared)?
-    {
-        return Ok(());
-    }
     let mut entries = Entries::new();
     for name in files {
         if plain(name)
@@ -184,32 +254,19 @@ pub(super) fn copy_owned(
         if !plain(&name) {
             continue;
         }
-        // Enabling/disabling a resource renames it but does not change its contents.
-        let alternate = name
-            .strip_suffix(".disabled")
-            .map_or_else(|| format!("{name}.disabled"), str::to_owned);
-        for name in [&name, &alternate] {
-            if !plain(name) {
-                continue;
-            }
-            let source = shared.join(name);
-            if fingerprint(&source)?.as_deref() != Some(&digest) {
-                continue;
-            }
-            let target = staged.join(name);
-            if kind(&target)?.is_some() {
-                break;
-            }
-            if hash_tree(&source, Some(&target), 0)?
-                .map(hex::encode)
-                .as_deref()
-                != Some(&digest)
-            {
-                return Err(Error::Other(format!(
-                    "shared file changed while it was being copied: {name}"
-                )));
-            }
-            break;
+        let source = shared.join(&name);
+        if fingerprint(&source)?.as_deref() != Some(&digest) {
+            continue;
+        }
+        let target = staged.join(&name);
+        if hash_tree(&source, Some(&target), 0)?
+            .map(hex::encode)
+            .as_deref()
+            != Some(&digest)
+        {
+            return Err(Error::Other(format!(
+                "shared file changed while it was being copied: {name}"
+            )));
         }
     }
     Ok(())

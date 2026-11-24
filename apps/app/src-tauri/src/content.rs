@@ -325,6 +325,24 @@ pub async fn open_config_folder(app: AppHandle, state: State<'_, AppState>, inst
     Ok(())
 }
 
+async fn edit_local_resource<T: Send + 'static>(
+    state: &AppState, instance_id: &str, kind: ResourceKind, file_name: String,
+    edit: impl FnOnce(&Path, &str) -> k0t1k_core::Result<(T, Option<String>)> + Send + 'static,
+) -> CommandResult<T> {
+    let folder = shared_resource_folder(kind);
+    let _shared_edit = if folder.is_some() { Some(SHARED_FILES_EDIT.lock().await) } else { None };
+    let instance = instance_of(state, instance_id).await?;
+    let manager = state.instances.clone();
+    blocking(move || {
+        let owner = folder.map(|folder| provenance::file_owner(&manager, &instance, folder, &file_name)).transpose()?.flatten();
+        let (result, new_name) = edit(&instance.game_dir(manager.paths()), &file_name)?;
+        if let Some(owner) = owner {
+            owner.after_edit(new_name.as_deref())?;
+        }
+        Ok(result)
+    }).await
+}
+
 #[tauri::command]
 pub async fn toggle_resource(
     state: State<'_, AppState>,
@@ -333,15 +351,17 @@ pub async fn toggle_resource(
     file_name: String,
     enabled: bool,
 ) -> CommandResult<()> {
-    let game_dir = instance_of(&state, &instance_id).await?.game_dir(&state.paths);
-    blocking(move || core_content::set_enabled(&game_dir, kind, &file_name, enabled).map(|_| ())).await
+    edit_local_resource(&state, &instance_id, kind, file_name, move |game, name| {
+        Ok(((), Some(core_content::set_enabled(game, kind, name, enabled)?)))
+    }).await
 }
 
 /// Repairs a resource or data pack zipped (or placed) with an extra top folder.
 #[tauri::command]
 pub async fn fix_nested_pack(state: State<'_, AppState>, instance_id: String, kind: ResourceKind, file_name: String) -> CommandResult<bool> {
-    let game_dir = instance_of(&state, &instance_id).await?.game_dir(&state.paths);
-    blocking(move || core_content::fix_nested_pack(&game_dir, kind, &file_name)).await
+    edit_local_resource(&state, &instance_id, kind, file_name, move |game, name| {
+        Ok((core_content::fix_nested_pack(game, kind, name)?, Some(name.to_owned())))
+    }).await
 }
 
 /// Largest folder pack "compress" accepts. The zip is built and kept in memory, so this bounds the
@@ -376,8 +396,7 @@ pub async fn compress_pack(state: State<'_, AppState>, instance_id: String, kind
 #[tauri::command]
 pub async fn replace_pack_with_zip(state: State<'_, AppState>, instance_id: String, kind: ResourceKind, file_name: String, token: u64) -> CommandResult<String> {
     // The game rewrites options.txt on exit, which would undo the rename of the pack there.
-    crate::worlds::ensure_stopped(&state, &instance_id)?;
-    let game_dir = instance_of(&state, &instance_id).await?.game_dir(&state.paths);
+    let _stopped = state.edit_stopped_instance(&instance_id)?;
     let pack = {
         let mut slot = state.compressed_pack.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         match slot.take() {
@@ -388,7 +407,10 @@ pub async fn replace_pack_with_zip(state: State<'_, AppState>, instance_id: Stri
             }
         }
     };
-    blocking(move || core_content::replace_folder_with_zip(&game_dir, kind, &file_name, &pack.bytes)).await
+    edit_local_resource(&state, &instance_id, kind, file_name, move |game, name| {
+        let zip = core_content::replace_folder_with_zip(game, kind, name, &pack.bytes)?;
+        Ok((zip.clone(), Some(zip)))
+    }).await
 }
 
 /// Writes the zip made by [`compress_pack`] to a path the user picked in the save dialog.
@@ -413,8 +435,10 @@ pub fn discard_compressed_pack(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub async fn delete_resource(state: State<'_, AppState>, instance_id: String, kind: ResourceKind, file_name: String) -> CommandResult<()> {
-    let game_dir = instance_of(&state, &instance_id).await?.game_dir(&state.paths);
-    blocking(move || core_content::delete_resource(&game_dir, kind, &file_name)).await
+    edit_local_resource(&state, &instance_id, kind, file_name, move |game, name| {
+        core_content::delete_resource(game, kind, name)?;
+        Ok(((), None))
+    }).await
 }
 
 #[tauri::command]

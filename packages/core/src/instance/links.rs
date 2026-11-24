@@ -219,18 +219,30 @@ mod tests {
             std::fs::write(folder.join(name), "mine").unwrap();
         }
         provenance::record_shared_files(&paths, &instance, PACKS, ["own.zip", "replaced.zip"]).unwrap();
+        std::fs::write(game.parent().unwrap().join(super::super::INSTANCE_FILE), serde_json::to_vec(&instance).unwrap()).unwrap();
+        let manager = super::super::InstanceManager::new(paths.clone());
+        let mut other = instance.clone();
+        other.id = "b".to_owned();
+        enable_shared(&paths, &other.game_dir(&paths), PACKS).unwrap();
+        let owner = provenance::file_owner(&manager, &other, PACKS, "own.zip").unwrap().unwrap();
         std::fs::rename(folder.join("own.zip"), folder.join("own.zip.disabled")).unwrap();
+        owner.after_edit(Some("own.zip.disabled")).unwrap();
+        // Another instance adds the same bytes under the now-free original name.
+        std::fs::write(folder.join("own.zip"), "mine").unwrap();
+        provenance::record_shared_files(&paths, &other, PACKS, ["own.zip"]).unwrap();
         std::fs::write(folder.join("replaced.zip"), "another instance").unwrap();
         disable_shared(&paths, &game, PACKS).unwrap();
         assert_eq!(std::fs::read(folder.join("own.zip.disabled")).unwrap(), b"mine");
+        assert!(!folder.join("own.zip").exists());
         assert!(!folder.join("replaced.zip").exists());
         assert!(!folder.join("unknown.zip").exists());
-        assert_eq!(std::fs::read_dir(paths.shared_dir().join("resourcepacks")).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(paths.shared_dir().join("resourcepacks")).unwrap().count(), 4);
     }
 
     #[test]
     fn disable_removes_the_synchronised_server_list() {
         let (_dir, paths, game) = setup();
+        enable_shared(&paths, &game, SharedFolder::Servers).unwrap();
         std::fs::write(game.join("servers.dat"), "copy").unwrap();
         disable_shared(&paths, &game, SharedFolder::Servers).unwrap();
         assert!(!game.join("servers.dat").exists());
