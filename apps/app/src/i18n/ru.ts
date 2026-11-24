@@ -2,6 +2,7 @@ import type { Dictionary } from './en'
 
 // Typed against the English dictionary: a missing or extra key is a type error.
 export const ru: Dictionary = {
+  mediaMenu: { view: 'Просмотр и редактор', clipboard: 'Буфер обмена', file: 'Файл', more: 'Другие действия' },
   gallery: { openWith: 'Открыть с помощью…', copyFile: 'Копировать файл', cutFile: 'Вырезать файл', preview: 'Открыть', reveal: 'Показать в папке', rename: 'Переименовать', renameInvalid: 'Укажите имя файла без пути и с подходящим расширением.', deleteConfirm: 'Удалить этот файл?', sharedDelete: 'Файл общий и будет удалён для всех экземпляров.', title: 'Галерея', allTypes: 'Все файлы', images: 'Скриншоты', videos: 'Видео', allInstances: 'Все сборки', shared: 'Общие', openScreenshots: 'Папка общих скриншотов', openVideos: 'Папка общих видео', empty: 'Файлы не найдены. Здесь появятся скриншоты и уже записанные видео.', error: 'Не удалось загрузить галерею.', retry: 'Повторить', open: 'Открыть в программе', playbackSpeed: 'Скорость воспроизведения', buffering: 'Загружается видео…', videoError: 'Не удалось воспроизвести видео. Откройте его во внешнем проигрывателе.' },
   editor: {
     open: 'Редактировать', copyOriginal: 'Копировать оригинал', originalCopied: 'Оригинал скопирован как картинка',

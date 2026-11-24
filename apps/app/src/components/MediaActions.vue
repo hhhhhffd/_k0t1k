@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Clipboard, Copy, ExternalLink, Eye, FolderOpen, Pencil, Scissors, Trash2 } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import * as api from '../api/commands'
 import { t } from '../i18n'
@@ -13,6 +14,7 @@ const props = defineProps<{
   x: number
   y: number
   shared?: boolean
+  editing?: boolean
 }>()
 const emit = defineEmits<{ close: []; preview: []; edit: []; changed: [] }>()
 const tasks = useTasksStore()
@@ -27,26 +29,26 @@ const valid = computed(() => {
     (image.value ? /\.(png|jpe?g)$/i : /\.(mp4|webm|mkv|mov|avi|m4v)$/i).test(name)
 })
 const items = computed(() => [
-  { label: t.gallery.preview, action: () => { emit('preview'); emit('close') } },
-  ...(image.value ? [
-    ...(api.nativeScreenshotEditorAvailable ? [{ label: t.editor.open, action: () => { emit('edit'); emit('close') } }] : []),
-    { label: t.editor.copyOriginal, action: () => {
-      void tasks.guard(async () => {
-        await copyOriginalScreenshot(props.item)
-        tasks.toast(t.editor.originalCopied, 'ok')
-      })
-      emit('close')
-    } },
-  ] : []),
-  { label: t.gallery.open, action: () => { void tasks.guard(() => api.openMedia(props.item)); emit('close') } },
+  { label: t.gallery.preview, icon: Eye, groupBefore: t.mediaMenu.view, action: () => { emit('preview'); emit('close') } },
+  ...(image.value && api.nativeScreenshotEditorAvailable ? [{ label: t.editor.open, icon: Pencil, disabled: props.editing, action: () => { emit('edit'); emit('close') } }] : []),
+  { label: t.gallery.open, icon: ExternalLink, action: () => { void tasks.guard(() => api.openMedia(props.item)); emit('close') } },
   ...(api.isTauri && navigator.userAgent.includes('Windows') ? [
-    { label: t.gallery.openWith, action: () => { void tasks.guard(() => api.openMediaWith(props.item)); emit('close') } },
-    { label: t.gallery.copyFile, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, false)); emit('close') } },
-    { label: t.gallery.cutFile, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, true)); emit('close') } },
+    { label: t.gallery.openWith, icon: ExternalLink, action: () => { void tasks.guard(() => api.openMediaWith(props.item)); emit('close') } },
   ] : []),
-  { label: t.gallery.reveal, action: () => { void tasks.guard(() => api.revealMedia(props.item)); emit('close') } },
-  { label: t.gallery.rename, action: () => { dialog.value = 'rename' } },
-  { label: t.common.delete, danger: true, action: () => { dialog.value = 'delete' } },
+  ...(image.value ? [{ label: t.editor.copyOriginal, icon: Copy, separatorBefore: true, groupBefore: t.mediaMenu.clipboard, action: () => {
+    void tasks.guard(async () => {
+      await copyOriginalScreenshot(props.item)
+      tasks.toast(t.editor.originalCopied, 'ok')
+    })
+    emit('close')
+  } }] : []),
+  ...(api.isTauri && navigator.userAgent.includes('Windows') ? [
+    { label: t.gallery.copyFile, icon: Clipboard, separatorBefore: !image.value, groupBefore: image.value ? undefined : t.mediaMenu.clipboard, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, false)); emit('close') } },
+    { label: t.gallery.cutFile, icon: Scissors, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, true)); emit('close') } },
+  ] : []),
+  { label: t.gallery.reveal, icon: FolderOpen, separatorBefore: true, groupBefore: t.mediaMenu.file, action: () => { void tasks.guard(() => api.revealMedia(props.item)); emit('close') } },
+  { label: t.gallery.rename, icon: Pencil, action: () => { dialog.value = 'rename' } },
+  { label: t.common.delete, icon: Trash2, separatorBefore: true, danger: true, action: () => { dialog.value = 'delete' } },
 ])
 watch(menuOpen, (open) => { if (!open && !dialog.value) emit('close') })
 const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null

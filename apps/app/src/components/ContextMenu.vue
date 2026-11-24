@@ -11,6 +11,8 @@ export interface MenuItem {
   danger?: boolean
   disabled?: boolean
   separatorBefore?: boolean
+  /** Optional heading for the group beginning with this item. */
+  groupBefore?: string
   /** The menu stays open after the action, for a list that is acted on item by item. */
   keepOpen?: boolean
   action: () => void
@@ -50,9 +52,10 @@ function pick(item: MenuItem) {
 <template>
   <Teleport to="body">
     <div class="fixed inset-0 z-[60]" @mousedown="emit('close')" @contextmenu.prevent="emit('close')">
-      <div ref="menu" class="card anim-pop absolute w-max min-w-52 max-w-80 p-1 shadow-[var(--shadow-pop)]" :style="pos" role="menu" @mousedown.stop>
+      <div ref="menu" class="card anim-pop absolute max-h-[calc(100vh-24px)] w-max min-w-52 max-w-[min(20rem,100vw)] overflow-y-auto p-1 shadow-[var(--shadow-pop)]" :style="pos" role="menu" @mousedown.stop>
         <template v-for="item in items" :key="item.label">
-          <div v-if="item.separatorBefore" class="my-1 h-px bg-line" />
+          <div v-if="item.separatorBefore" role="separator" class="my-1 h-px bg-line" />
+          <div v-if="item.groupBefore" role="presentation" class="px-2 pb-1 pt-2 text-[11px] font-medium text-faint">{{ item.groupBefore }}</div>
           <button
             role="menuitem"
             class="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] whitespace-nowrap hover:bg-hover disabled:pointer-events-none disabled:opacity-40"
