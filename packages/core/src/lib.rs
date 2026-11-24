@@ -1,5 +1,6 @@
 //! Core of the _k0t1k launcher: everything that does not depend on the UI shell.
 
+pub mod ai;
 pub mod auth;
 pub mod client;
 pub mod component;
