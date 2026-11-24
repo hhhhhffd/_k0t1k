@@ -165,6 +165,10 @@ export const en = {
   packs: {
     convert:'Convert',
     convertTo: (version: string) => `Convert to ${version}`,
+    converting: (done: number, total: number) => `Converting ${done}/${total}…`,
+    convertingFile: (done: number, total: number, name: string) => `Converting ${done}/${total}: ${name}`,
+    batchSummary: (success: number, failed: number) => `Converted: ${success}. Failed: ${failed}.`,
+    failed: (error: string) => `Conversion failed: ${error}`,
     repair: 'Repair',
     fixNested: 'Fix archive',
     fixNestedHint: 'The pack sits inside an extra folder, so Minecraft does not see it. Move its content to the root',

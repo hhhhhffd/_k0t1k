@@ -159,6 +159,10 @@ export const ru: Dictionary = {
   packs: {
     convert:'Конвертировать',
     convertTo: (version: string) => `Конвертировать в ${version}`,
+    converting: (done: number, total: number) => `Конвертация ${done}/${total}…`,
+    convertingFile: (done: number, total: number, name: string) => `Конвертация ${done}/${total}: ${name}`,
+    batchSummary: (success: number, failed: number) => `Конвертировано: ${success}. Ошибок: ${failed}.`,
+    failed: (error: string) => `Ошибка конвертации: ${error}`,
     repair: 'Исправить',
     fixNested: 'Исправить архив',
     fixNestedHint: 'Пакет лежит внутри лишней папки, поэтому Minecraft его не видит. Перенести содержимое в корень',

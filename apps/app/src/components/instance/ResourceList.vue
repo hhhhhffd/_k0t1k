@@ -225,22 +225,46 @@ const badgeText = computed(() => ({ clean: t.scan.clean, suspicious: t.scan.susp
 
 // ---- packconv (resource packs) ----
 const packBusy = ref(false)
+const packProgress = ref<{ done: number; total: number; fileName: string } | null>(null)
 const packResult = ref<(PackResult & { title: string }) | null>(null)
+const batchPackResult = ref<{ target: string; results: { fileName: string; result?: PackResult; error?: string }[] } | null>(null)
 const isZipPack = (r: LocalResource) => props.kind === 'resourcePack' && (r.isDir || /\.zip(\.disabled)?$/i.test(r.fileName))
 const mismatchOf = (r: LocalResource) => packs.compat[props.instanceId]?.[r.fileName]
 async function runPackTool(action: () => Promise<PackResult & { title: string }>) {
   packBusy.value = true
-  const result = await tasks.guard(action)
-  packBusy.value = false
-  if (result) packResult.value = result
-  await load()
+  try {
+    const result = await tasks.guard(action)
+    if (result) packResult.value = result
+    await load()
+  } finally {
+    packBusy.value = false
+  }
 }
-const convertPack = (r: LocalResource) =>
-  runPackTool(async () => {
-    const target = await packs.targetFor(props.instanceId)
-    if (!target) throw new Error(t.packs.noTarget)
-    return { ...(await packs.convert(props.instanceId, r.fileName, target)), title: t.packs.convertTo(target) }
-  })
+async function convertPacks(items: LocalResource[], instanceId: string, target: string) {
+  if (packBusy.value || !items.length) return
+  packBusy.value = true
+  const results: { fileName: string; result?: PackResult; error?: string }[] = []
+  packProgress.value = { done: 0, total: items.length, fileName: items[0]!.fileName }
+  try {
+    for (const item of items) {
+      packProgress.value.fileName = item.fileName
+      try {
+        results.push({ fileName: item.fileName, result: await packs.convert(instanceId, item.fileName, target) })
+      } catch (e) {
+        results.push({ fileName: item.fileName, error: errorMessage(e) })
+      }
+      packProgress.value.done++
+    }
+    batchPackResult.value = { target, results }
+  } finally {
+    try {
+      if (props.instanceId === instanceId && props.kind === 'resourcePack') await load()
+    } finally {
+      packProgress.value = null
+      packBusy.value = false
+    }
+  }
+}
 const repairPack = (r: LocalResource) => runPackTool(async () => ({ ...(await packs.repair(props.instanceId, r.fileName)), title: t.packs.repair }))
 async function fixNested(items: LocalResource[]) {
   let fixed = 0
@@ -258,8 +282,12 @@ async function packCompressed(zipName: string) {
 const targetVersion = ref<string | null>(null)
 watch(
   () => [props.instanceId, props.kind],
-  async () => {
-    targetVersion.value = props.kind === 'resourcePack' ? await packs.targetFor(props.instanceId).catch(() => null) : null
+  async ([instanceId, kind], _previous, onCleanup) => {
+    let current = true
+    onCleanup(() => { current = false })
+    targetVersion.value = null
+    const target = kind === 'resourcePack' ? await packs.targetFor(instanceId as string).catch(() => null) : null
+    if (current) targetVersion.value = target
   },
   { immediate: true },
 )
@@ -424,13 +452,16 @@ const selectionActions = computed<PanelAction[]>(() => {
   }
   if (props.kind === 'resourcePack') {
     const zip = one && isZipPack(one) ? one : null
+    const eligible = items.filter((r) => isZipPack(r) && mismatchOf(r)?.mismatch)
+    const target = targetVersion.value
+    const instanceId = props.instanceId
     list.push(
       {
-        label: targetVersion.value ? t.packs.convertTo(targetVersion.value) : t.packs.convert,
+        label: packProgress.value ? t.packs.converting(packProgress.value.done, packProgress.value.total) : target ? t.packs.convertTo(target) : t.packs.convert,
         icon: Repeat,
-        disabled: packBusy.value || !zip || !mismatchOf(zip)?.mismatch || !targetVersion.value,
+        disabled: packBusy.value || !eligible.length || !target,
         title: t.packs.mismatchHint,
-        action: () => zip && void convertPack(zip),
+        action: () => target && void convertPacks(eligible, instanceId, target),
       },
       {
         label: t.packs.fixNested,
@@ -599,6 +630,7 @@ const columns: { key: SortKey; label: () => string; class: string }[] = [
             </li>
           </ul>
         </div>
+        <p v-if="packProgress" role="status" class="text-[12px] text-muted">{{ t.packs.convertingFile(packProgress.done, packProgress.total, packProgress.fileName) }}</p>
         <p class="text-[12px] text-faint">{{ t.instance.selectionHint }}</p>
         <p v-if="compatSummary" class="flex items-center gap-1.5 text-[12px]" :class="compatSummary.ok ? 'text-ok' : 'text-warn'">
           <component :is="compatSummary.ok ? CircleCheck : TriangleAlert" :size="13" />{{ compatSummary.text }}
@@ -633,6 +665,23 @@ const columns: { key: SortKey; label: () => string; class: string }[] = [
         </ul>
       </div>
       <template #footer><button class="btn btn-primary" @click="packResult = null">{{ t.common.close }}</button></template>
+    </ModalDialog>
+    <ModalDialog v-if="batchPackResult" :title="t.packs.convertTo(batchPackResult.target)" size="sm" @close="batchPackResult = null">
+      <div class="selectable flex max-h-96 flex-col gap-3 overflow-y-auto">
+        <p>{{ t.packs.batchSummary(batchPackResult.results.filter((entry) => entry.result).length, batchPackResult.results.filter((entry) => entry.error !== undefined).length) }}</p>
+        <div v-for="entry in batchPackResult.results" :key="entry.fileName" class="break-words">
+          <p class="font-semibold">{{ entry.fileName }}</p>
+          <template v-if="entry.result">
+            <p>{{ t.packs.saved(entry.result.savedAs) }}</p>
+            <p class="text-muted">{{ entry.result.summary }}</p>
+            <ul v-if="entry.result.warnings.length" class="list-disc pl-5 text-[12px] text-warn">
+              <li v-for="(warning, i) in entry.result.warnings" :key="i">{{ warning }}</li>
+            </ul>
+          </template>
+          <p v-else class="text-warn">{{ t.packs.failed(entry.error ?? '') }}</p>
+        </div>
+      </div>
+      <template #footer><button class="btn btn-primary" @click="batchPackResult = null">{{ t.common.close }}</button></template>
     </ModalDialog>
     <CompressPackDialog v-if="compressing" :instance-id="instanceId" :kind="kind" :resource="compressing" @replaced="packCompressed" @close="compressing = null" />
     <ContentDialog v-if="showContent" :instance-id="instanceId" :kind="kind" @close="closeContent" />
