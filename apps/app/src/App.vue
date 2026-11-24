@@ -15,7 +15,6 @@ import SteamNav from './components/SteamNav.vue'
 import TitleBar from './components/TitleBar.vue'
 import TaskBar from './components/TaskBar.vue'
 import ToastHost from './components/ToastHost.vue'
-import UpdateDialog from './components/UpdateDialog.vue'
 import { language, t } from './i18n'
 import { useCustomizationStore } from './stores/customization'
 import { useInstancesStore } from './stores/instances'
@@ -88,7 +87,6 @@ onMounted(async () => {
     <CrashDialog v-if="onboarding === null" />
     <ModCompatDialog />
     <LaunchScanDialog />
-    <UpdateDialog v-if="update.prompting && update.release" />
     <ToastHost />
     <SizeGrip />
   </div>

@@ -217,8 +217,8 @@ fn manual_recovery(exe: &Path, old: &Path, cause: &dyn std::fmt::Display) -> App
     ))
 }
 
-/// Downloads the release the user saw (`version`), replaces the exe and restarts. Refused while a game
-/// runs or anything else is being downloaded or installed.
+/// Installs the exact version from the update check (`version`), then restarts the launcher.
+/// Refused while a game runs or anything else is being downloaded or installed.
 #[tauri::command]
 pub async fn install_update(app: AppHandle, state: State<'_, AppState>, version: String) -> CommandResult<()> {
     if let Some(reason) = install_blocked() {
