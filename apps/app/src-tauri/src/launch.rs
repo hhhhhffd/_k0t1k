@@ -343,10 +343,8 @@ async fn run_session(
     }
 
     let exit_code = match handle.wait().await {
-        Ok(code) => {
-            session.safe_cleanup = true;
-            code
-        }
+        // A wrapper may have exited while a descendant is still using the files.
+        Ok(code) => code,
         Err(error) => {
             log.line("launcher", &tr_fmt!("Cannot wait for the game to end: {error}", "Не удалось дождаться завершения игры: {error}"));
             None
