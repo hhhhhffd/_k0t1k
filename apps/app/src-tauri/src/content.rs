@@ -164,6 +164,18 @@ pub async fn search_content(state: State<'_, AppState>, query: SearchRequest) ->
 }
 
 #[tauri::command]
+pub async fn get_project(
+    state: State<'_, AppState>,
+    platform: Platform,
+    project_id: String,
+) -> CommandResult<core_content::Project> {
+    Ok(match platform {
+        Platform::Modrinth => state.clients.modrinth.project(&project_id).await?,
+        Platform::CurseForge => state.curseforge()?.project_with_description(&project_id).await?,
+    })
+}
+
+#[tauri::command]
 pub async fn get_project_versions(
     state: State<'_, AppState>,
     platform: Platform,

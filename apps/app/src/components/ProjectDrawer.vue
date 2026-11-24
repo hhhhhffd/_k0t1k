@@ -42,7 +42,19 @@ function safeHttps(url: string | null | undefined): string | null {
 }
 
 const website = computed(() => safeHttps(project.value?.websiteUrl))
-const gallery = computed(() => (project.value?.gallery ?? []).map(safeHttps).filter((url): url is string => url !== null))
+const gallery = computed(() => [...new Set((project.value?.gallery ?? []).map(safeHttps).filter((url): url is string => url !== null))])
+const description = computed(() => {
+  const current = project.value
+  if (!current?.body || current.platform !== 'curseForge') return current?.body || current?.description
+
+  // A template's fragment is inert. Only its text is rendered, never the provider's DOM.
+  const template = document.createElement('template')
+  template.innerHTML = current.body
+  template.content.querySelectorAll('script, style, noscript, iframe, object, embed').forEach((node) => node.remove())
+  template.content.querySelectorAll('li').forEach((node) => node.prepend('• '))
+  template.content.querySelectorAll('br, p, div, li, h1, h2, h3, h4, h5, h6, tr').forEach((node) => node.append('\n'))
+  return template.content.textContent?.trim() || current.description
+})
 
 function selectedFile(version: ProjectVersion): VersionFile | undefined {
   return version.files.find((file) => file.primary) ?? version.files[version.files.length - 1]
@@ -120,21 +132,23 @@ function onKey(e: KeyboardEvent) {
 
 async function install(v: ProjectVersion) {
   busy.value = v.id
+  unresolved.value = []
   const kind = props.kind
+  const instanceId = target.value
   const report = await tasks.guard(() =>
-    kind === 'dataPack' ? installDatapack(target.value, targetWorld.value, v) : installVersion(target.value, v, kind),
+    kind === 'dataPack' ? installDatapack(instanceId, targetWorld.value, v) : installVersion(instanceId, v, kind),
   )
   if (report) {
     unresolved.value = report.unresolvedDependencies
-    tasks.showBlocked(report.blocked, target.value)
+    tasks.showBlocked(report.blocked, instanceId)
     const installed = report.installed.find((i) => !i.isDependency)
     if (installed) {
       installedIds.value = new Set(installedIds.value).add(v.id)
       tasks.toast(t.browse.installedOk(installed.fileName), 'ok')
     }
     const added = report.installed.map((i) => i.fileName)
-    if (kind === 'mod') ratscan.scanAdded(target.value, added)
-    else if (kind === 'resourcePack') void packs.offerConversion(target.value, added)
+    if (kind === 'mod') ratscan.scanAdded(instanceId, added)
+    else if (kind === 'resourcePack') void packs.offerConversion(instanceId, added)
   }
   busy.value = null
 }
@@ -176,16 +190,18 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
 
       <div class="min-h-0 flex-1 overflow-y-auto p-4">
         <section class="mb-5">
-          <h3 class="section-title mb-2">{{ t.browse.description }}</h3>
-          <p v-if="projectLoading" class="text-faint">{{ t.common.loading }}</p>
+          <p v-if="projectLoading" class="text-faint" role="status">{{ t.common.loading }}</p>
           <div v-else-if="projectError" class="flex items-center gap-2 text-warn" role="alert">
             <span>{{ t.browse.projectError }}</span>
             <button class="btn h-7" @click="loadProject">{{ t.browse.retry }}</button>
           </div>
           <template v-else-if="project">
-            <p class="whitespace-pre-wrap break-words text-muted">{{ project.body || project.description }}</p>
-            <button v-if="website" class="btn mt-3" @click="tasks.guard(() => openExternal(website!))"><ExternalLink :size="14" />{{ t.browse.openProject }}</button>
-            <div v-if="gallery.length" class="mt-4">
+            <details v-if="description && description !== hit.description" class="mb-3">
+              <summary class="cursor-pointer font-medium">{{ t.browse.description }}</summary>
+              <p class="mt-2 whitespace-pre-wrap break-words text-muted">{{ description }}</p>
+            </details>
+            <button v-if="website" class="btn" @click="tasks.guard(() => openExternal(website!))"><ExternalLink :size="14" />{{ t.browse.openProject }}</button>
+            <div v-if="gallery.length" class="mt-3">
               <h4 class="section-title mb-2">{{ t.browse.screenshots }}</h4>
               <div class="flex gap-2 overflow-x-auto">
                 <img v-for="url in gallery" :key="url" :src="url" :alt="t.browse.screenshots" loading="lazy" referrerpolicy="no-referrer" class="max-h-48 max-w-full rounded-md object-contain" />

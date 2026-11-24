@@ -773,6 +773,13 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       return undefined
     case 'select_account': settings.selectedAccountId = a.accountId as string; persistSettings(); return undefined
     case 'search_content': await sleep(250); return searchContent(a.query as SearchQuery)
+    case 'get_project': {
+      await sleep(250)
+      const platform = a.platform as Platform
+      const hit = Object.values(catalog).flat().map((seed) => hitFor(platform, seed)).find((item) => item.projectId === a.projectId)
+      if (!hit) throw new Error('Project not found')
+      return { platform, id: hit.projectId, slug: hit.slug, title: hit.title, description: hit.description, body: hit.description, gallery: [], iconUrl: hit.iconUrl, kind: null, side: null, authors: [hit.author], categories: hit.categories, websiteUrl: null, issuesUrl: null, sourceUrl: null, wikiUrl: null }
+    }
     case 'get_project_versions': await sleep(250); return projectVersions(a.platform as Platform, a.projectId as string, a.filter as VersionFilter)
     case 'install_version': {
       const v = projectVersions(a.platform as Platform, a.projectId as string, {}).find((x) => x.id === a.versionId)
