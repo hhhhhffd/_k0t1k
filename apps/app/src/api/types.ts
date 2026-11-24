@@ -455,6 +455,18 @@ export interface World {
   size: number
 }
 
+export type MediaSource = 'screenshots' | 'videos' | 'recordings' | 'sharedScreenshots' | 'sharedVideos'
+export interface MediaItem {
+  fileName: string
+  path: string
+  size: number
+  modified: number
+  instanceId: string | null
+  instanceName: string | null
+  source: MediaSource
+  kind: 'image' | 'video'
+}
+
 export interface Screenshot {
   fileName: string
   /** Absolute path; pass it to `fileUrl` to get a URL an <img> can load. */

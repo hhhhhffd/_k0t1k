@@ -13,6 +13,7 @@ mod instances;
 mod java;
 mod launch;
 mod logging;
+mod media;
 mod onboarding;
 mod overlay;
 mod platform;
@@ -180,6 +181,9 @@ pub fn run() {
             worlds::delete_datapack,
             worlds::add_datapack,
             worlds::install_datapack,
+            media::list_media,
+            media::open_media,
+            media::open_media_folder,
             screenshots::list_screenshots,
             screenshots::open_screenshot,
             screenshots::delete_screenshot,

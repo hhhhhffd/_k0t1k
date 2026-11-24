@@ -929,6 +929,9 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       })
       return { installed: [{ platform: v.platform, projectId: v.projectId, name: v.name, fileName, isDependency: false }], blocked: [], unresolvedDependencies: [] } satisfies InstallReport
     }
+    case 'list_media': return clone(instances.flatMap((instance) => screenshotsFor(instance.id).map((shot) => ({ ...shot, instanceId: instance.id, instanceName: instance.name, source: 'screenshots', kind: 'image' }))))
+    case 'open_media':
+    case 'open_media_folder': return undefined
     case 'list_screenshots': return clone(screenshotsFor(a.instanceId as string))
     case 'open_screenshot':
     case 'open_screenshots_folder': return undefined

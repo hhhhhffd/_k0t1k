@@ -1,6 +1,7 @@
 // Source dictionary. `ru.ts` is typed against it, so a missing or extra key there is a type error.
 // No i18n library on purpose; see `index.ts` for how `t` is switched.
 export const en = {
+  gallery: { title: 'Gallery', allTypes: 'All media', images: 'Screenshots', videos: 'Videos', allInstances: 'All instances', shared: 'Shared', openScreenshots: 'Shared screenshots folder', openVideos: 'Shared videos folder', empty: 'No media found. Screenshots and existing videos will appear here.', error: 'Could not load the gallery.', retry: 'Try again', open: 'Open externally', videoError: 'This video cannot be played here. Open it in an external player.' },
   common: {
     cancel: 'Cancel',
     create: 'Create',

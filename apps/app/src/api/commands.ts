@@ -227,6 +227,7 @@ import type {
   RelocationReport,
   RunSession,
   Screenshot,
+  MediaItem,
   SearchPage,
   SearchQuery,
   Server,
@@ -478,6 +479,11 @@ export const installDatapack = (instanceId: string, world: string, version: Proj
     projectId: version.projectId,
     versionId: version.id,
   })
+
+// ---- gallery ----
+export const listMedia = () => call<MediaItem[]>('list_media')
+export const openMedia = (item: MediaItem) => call<void>('open_media', { source: item.source, instanceId: item.instanceId, fileName: item.fileName })
+export const openMediaFolder = (source: 'sharedScreenshots' | 'sharedVideos') => call<void>('open_media_folder', { source })
 
 // ---- screenshots ----
 export const listScreenshots = (instanceId: string) => call<Screenshot[]>('list_screenshots', { instanceId })

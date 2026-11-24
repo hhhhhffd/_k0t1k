@@ -69,6 +69,15 @@ fn valid_extension(path: &Path, source: MediaSource) -> bool {
         .is_some_and(|ext| allowed.iter().any(|v| ext.eq_ignore_ascii_case(v)))
 }
 
+fn link_like(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 { return true; }
+    }
+    metadata.file_type().is_symlink()
+}
+
 // A linked source folder is accepted only when it resolves to the corresponding shared folder.
 fn validated_folder(folder: &Path, shared: &Path) -> k0t1k_core::Result<Option<PathBuf>> {
     let metadata = match std::fs::symlink_metadata(folder) {
@@ -76,15 +85,20 @@ fn validated_folder(folder: &Path, shared: &Path) -> k0t1k_core::Result<Option<P
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e).at(folder),
     };
-    if !metadata.is_dir() && !metadata.file_type().is_symlink() {
+    let linked = link_like(&metadata);
+    if !metadata.is_dir() && !linked {
+        return Ok(None);
+    }
+    // A normal media directory must not inherit a redirect from a replaced game/shared folder.
+    if folder.parent().is_some_and(|parent| std::fs::symlink_metadata(parent).is_ok_and(|m| link_like(&m))) {
         return Ok(None);
     }
     let canonical = std::fs::canonicalize(folder).at(folder)?;
-    if metadata.file_type().is_symlink() {
+    if linked {
         // The shared directory itself must not redirect to an arbitrary location.
         if folder == shared
             || !std::fs::symlink_metadata(shared)
-                .is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
+                .is_ok_and(|m| m.is_dir() && !link_like(&m))
             || std::fs::canonicalize(shared).ok().as_ref() != Some(&canonical)
         {
             return Ok(None);
@@ -148,10 +162,7 @@ pub async fn list_media(
     let items = blocking(move || {
         let list = manager.list()?;
         if !list.errors.is_empty() {
-            return Err(Error::Other(format!(
-                "Could not read {} instance(s)",
-                list.errors.len()
-            )));
+            tracing::warn!("skipping {} unreadable instance(s) in the gallery", list.errors.len());
         }
         let shared = paths.shared_dir();
         let mut seen = HashSet::new();

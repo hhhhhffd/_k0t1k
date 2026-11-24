@@ -2,6 +2,7 @@ import type { Dictionary } from './en'
 
 // Typed against the English dictionary: a missing or extra key is a type error.
 export const ru: Dictionary = {
+  gallery: { title: 'Галерея', allTypes: 'Все файлы', images: 'Скриншоты', videos: 'Видео', allInstances: 'Все сборки', shared: 'Общие', openScreenshots: 'Папка общих скриншотов', openVideos: 'Папка общих видео', empty: 'Файлы не найдены. Здесь появятся скриншоты и уже записанные видео.', error: 'Не удалось загрузить галерею.', retry: 'Повторить', open: 'Открыть в программе', videoError: 'Не удалось воспроизвести видео. Откройте его во внешнем проигрывателе.' },
   common: {
     cancel: 'Отмена',
     create: 'Создать',
