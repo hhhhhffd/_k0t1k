@@ -2,21 +2,19 @@
 import { ArrowUpRight, Circle, Copy, Crop, Droplet, EyeOff, Grid3X3, Hash, Highlighter, Minus, MousePointer2, Pencil, Redo2, Save, Square, Trash2, Type, Undo2 } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import * as api from '../api/commands'
-import type { MediaSource } from '../api/types'
 import { t } from '../i18n'
 import { useTasksStore } from '../stores/tasks'
 import { errorMessage } from '../utils/format'
 import { boundsBetween, hitMark, markBounds, renderEditor, translateMark, type Bounds, type DrawTool, type Mark, type Point } from '../utils/screenshotEditor'
+import { copyScreenshotCanvas, loadScreenshotImage, screenshotPng, type ScreenshotImage } from '../utils/screenshotImage'
 import ModalDialog from './ModalDialog.vue'
-
-type EditItem = { source: MediaSource; instanceId: string | null; fileName: string; path: string }
 type Tool = 'select' | 'crop' | DrawTool
 type Snapshot = { crop: Bounds; marks: Mark[] }
 type Gesture = { pointer: number; start: Point; end: Point } & (
   { mode: 'draw'; mark: Mark } | { mode: 'move'; index: number; original: Mark } | { mode: 'crop' }
 )
 
-const props = defineProps<{ item: EditItem }>()
+const props = defineProps<{ item: ScreenshotImage }>()
 const emit = defineEmits<{ close: []; saved: [fileName: string] }>()
 const tasks = useTasksStore()
 const tools = [
@@ -26,7 +24,6 @@ const tools = [
   { kind: 'text', icon: Type }, { kind: 'step', icon: Hash }, { kind: 'highlight', icon: Highlighter },
   { kind: 'blur', icon: Droplet }, { kind: 'pixelate', icon: Grid3X3 }, { kind: 'redact', icon: EyeOff },
 ] as const
-const MAX_PIXELS = 24_000_000
 const MAX_HISTORY = 60
 const original = shallowRef<ImageBitmap | null>(null)
 const current = shallowRef<Snapshot | null>(null)
@@ -80,17 +77,9 @@ watch(dirty, (editing) => {
 
 async function load() {
   try {
-    let blob: Blob
-    if (api.isTauri) blob = new Blob([await api.readMediaForEdit(props.item)])
-    else {
-      const response = await fetch(api.fileUrl(props.item.path))
-      if (!response.ok) throw new Error(t.editor.loadFailed)
-      blob = await response.blob()
-    }
-    const bitmap = await createImageBitmap(blob)
-    if (disposed || bitmap.width * bitmap.height > MAX_PIXELS || !bitmap.width || !bitmap.height) {
+    const bitmap = await loadScreenshotImage(props.item)
+    if (disposed) {
       bitmap.close()
-      if (!disposed) throw new Error(t.editor.tooLarge)
       return
     }
     original.value = bitmap
@@ -262,9 +251,6 @@ function changeText(event: SubmitEvent) {
   commit({ ...current.value, marks: current.value.marks.map((mark,i) => i === index ? { ...mark, text: value.trim() } : mark) })
 }
 
-function png(target: HTMLCanvasElement): Promise<Blob> {
-  return new Promise((resolve, reject) => target.toBlob((blob) => blob ? resolve(blob) : reject(new Error(t.editor.encodeFailed)), 'image/png'))
-}
 async function output(copy: boolean) {
   const state = current.value, image = original.value
   if (!state || !image || busy.value) return
@@ -273,16 +259,9 @@ async function output(copy: boolean) {
   const target = document.createElement('canvas')
   try {
     renderEditor(target, image, state.crop, state.marks)
-    if (copy && api.isTauri && navigator.userAgent.includes('Windows')) {
-      const ctx = target.getContext('2d')
-      if (!ctx) throw new Error(t.editor.encodeFailed)
-      const pixels = ctx.getImageData(0, 0, target.width, target.height).data
-      await api.copyEditedImage(new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength), target.width, target.height)
-    } else if (copy) {
-      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') throw new Error(t.editor.copyUnavailable)
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': png(target) })])
-    } else {
-      const result = await api.exportMediaEdit(props.item, new Uint8Array(await (await png(target)).arrayBuffer()))
+    if (copy) await copyScreenshotCanvas(target)
+    else {
+      const result = await api.exportMediaEdit(props.item, new Uint8Array(await (await screenshotPng(target)).arrayBuffer()))
       tasks.toast(t.editor.saved(result), 'ok')
       emit('saved', result)
     }

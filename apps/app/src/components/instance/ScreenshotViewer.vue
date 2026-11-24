@@ -5,8 +5,9 @@ import * as api from '../../api/commands'
 import type { Screenshot } from '../../api/types'
 import { t } from '../../i18n'
 import { formatBytes, formatRelative } from '../../utils/format'
+import CopyOriginalButton from '../CopyOriginalButton.vue'
 
-const props = defineProps<{ shots: Screenshot[]; index: number }>()
+const props = defineProps<{ shots: Screenshot[]; index: number; instanceId: string }>()
 const emit = defineEmits<{ close: []; 'update:index': [index: number]; open: [shot: Screenshot]; edit: [shot: Screenshot]; delete: [shot: Screenshot] }>()
 
 const shot = computed(() => props.shots[props.index])
@@ -30,13 +31,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 <template>
   <Teleport to="body">
     <div v-if="shot" class="anim-fade fixed inset-0 z-50 flex flex-col bg-black/95 backdrop-blur-sm" role="region" :aria-label="shot.fileName">
-      <header class="flex shrink-0 items-center gap-3 px-4 py-3 text-white">
-        <div class="min-w-0 flex-1">
+      <header class="flex shrink-0 flex-wrap items-center gap-3 px-4 py-3 text-white">
+        <div class="min-w-24 flex-1">
           <p class="truncate font-semibold">{{ shot.fileName }}</p>
           <p class="text-[12px] text-white/60">
             {{ index + 1 }} / {{ shots.length }} · {{ formatBytes(shot.size) }} · {{ formatRelative(new Date(shot.modified).toISOString()) }}
           </p>
         </div>
+        <CopyOriginalButton :item="{ source: 'screenshots', instanceId, fileName: shot.fileName, path: shot.path }" />
         <button class="btn" @click="emit('edit', shot)"><Pencil :size="15" />{{ t.editor.open }}</button>
         <button class="btn" @click="emit('open', shot)"><ExternalLink :size="15" />{{ t.shots.open }}</button>
         <button class="btn btn-danger" @click="emit('delete', shot)"><Trash2 :size="15" />{{ t.common.delete }}</button>

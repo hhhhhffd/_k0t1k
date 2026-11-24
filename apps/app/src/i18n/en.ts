@@ -7,7 +7,7 @@ export const en = {
     tools: { select: 'Select and move', crop: 'Crop', pen: 'Draw', line: 'Line', arrow: 'Arrow', rectangle: 'Rectangle', ellipse: 'Ellipse', highlight: 'Highlight', text: 'Text', step: 'Numbered step', blur: 'Blur', pixelate: 'Pixelate', redact: 'Black out' },
     color: 'Color', width: 'Thickness', text: 'Text', textHint: 'Type, then click the image',
     zoom: 'Change zoom', fit: 'Fit', undo: 'Undo', redo: 'Redo', deleteMark: 'Delete annotation',
-    copy: 'Copy image', saveCopy: 'Save PNG copy', copied: 'Image copied', saved: (name: string) => `Saved ${name}`,
+    copy: 'Copy image', copyOriginal: 'Copy original', originalCopied: 'Original image copied', saveCopy: 'Save PNG copy', copied: 'Image copied', saved: (name: string) => `Saved ${name}`,
     loadFailed: 'Could not read the screenshot.', tooLarge: 'The screenshot is too large. The editor supports up to 24 megapixels.',
     encodeFailed: 'Could not create the image.', copyUnavailable: 'Image clipboard is not available here. Save a PNG copy instead.',
     unsaved: 'There are changes that have not been saved or copied.', discard: 'Discard changes',

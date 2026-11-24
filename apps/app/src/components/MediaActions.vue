@@ -1,15 +1,15 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import * as api from '../api/commands'
-import type { MediaSource } from '../api/types'
 import { t } from '../i18n'
 import { useTasksStore } from '../stores/tasks'
+import { copyOriginalScreenshot, type ScreenshotImage } from '../utils/screenshotImage'
 import ConfirmDialog from './ConfirmDialog.vue'
 import ContextMenu from './ContextMenu.vue'
 import ModalDialog from './ModalDialog.vue'
 
 const props = defineProps<{
-  item: { source: MediaSource; instanceId: string | null; fileName: string }
+  item: ScreenshotImage
   x: number
   y: number
   shared?: boolean
@@ -20,16 +20,23 @@ const menuOpen = ref(true)
 const dialog = ref<'delete' | 'rename' | null>(null)
 const newName = ref(props.item.fileName)
 const busy = ref(false)
+const image = computed(() => props.item.source === 'screenshots' || props.item.source === 'sharedScreenshots')
 const valid = computed(() => {
   const name = newName.value
-  const image = props.item.source === 'screenshots' || props.item.source === 'sharedScreenshots'
   return !!name && name !== '.' && name !== '..' && !/[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) &&
-    (image ? /\.(png|jpe?g)$/i : /\.(mp4|webm|mkv|mov|avi|m4v)$/i).test(name)
+    (image.value ? /\.(png|jpe?g)$/i : /\.(mp4|webm|mkv|mov|avi|m4v)$/i).test(name)
 })
 const items = computed(() => [
   { label: t.gallery.preview, action: () => { emit('preview'); emit('close') } },
-  ...(props.item.source === 'screenshots' || props.item.source === 'sharedScreenshots' ? [
+  ...(image.value ? [
     { label: t.editor.open, action: () => { emit('edit'); emit('close') } },
+    { label: t.editor.copyOriginal, action: () => {
+      void tasks.guard(async () => {
+        await copyOriginalScreenshot(props.item)
+        tasks.toast(t.editor.originalCopied, 'ok')
+      })
+      emit('close')
+    } },
   ] : []),
   { label: t.gallery.open, action: () => { void tasks.guard(() => api.openMedia(props.item)); emit('close') } },
   ...(api.isTauri && navigator.userAgent.includes('Windows') ? [

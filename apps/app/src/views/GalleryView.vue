@@ -6,6 +6,7 @@ import type { MediaItem } from '../api/types'
 import { t } from '../i18n'
 import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
+import CopyOriginalButton from '../components/CopyOriginalButton.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import MediaActions from '../components/MediaActions.vue'
 import ScreenshotEditor from '../components/ScreenshotEditor.vue'
@@ -85,8 +86,9 @@ onMounted(load)
       <SelectMenu v-model="instance" class="w-44" :options="instanceOptions" :aria-label="t.gallery.allInstances" />
     </div>
     <div v-if="preview" ref="previewPanel" class="card flex flex-col gap-3 p-3">
-      <div class="flex items-center gap-2">
-        <span class="min-w-0 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="min-w-24 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
+        <CopyOriginalButton v-if="preview.kind === 'image'" :item="preview" />
         <button v-if="preview.kind === 'image'" class="btn" @click="editing = preview"><Pencil :size="15" />{{ t.editor.open }}</button>
         <button v-if="preview.kind === 'image'" class="btn" @click="openSelected"><ExternalLink :size="15" />{{ t.gallery.open }}</button>
         <button class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>

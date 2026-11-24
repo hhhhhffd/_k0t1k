@@ -27,7 +27,7 @@ const view = useViewMode('screenshots', 'tiles')
 const selected = ref(new Set<string>())
 const selectedShots = computed(() => shots.value.filter((s) => selected.value.has(s.fileName)))
 const context = ref<{ shot: Screenshot; index: number; x: number; y: number } | null>(null)
-const mediaRef = (shot: Screenshot) => ({ source: 'screenshots' as const, instanceId: props.instanceId, fileName: shot.fileName })
+const mediaRef = (shot: Screenshot) => ({ source: 'screenshots' as const, instanceId: props.instanceId, fileName: shot.fileName, path: shot.path })
 function showContext(index: number, event: MouseEvent | KeyboardEvent) {
   event.preventDefault()
   const shot = shots.value[index]!
@@ -157,6 +157,7 @@ async function confirmDelete() {
     <ScreenshotViewer
       v-if="viewing !== null"
       :index="viewing"
+      :instance-id="instanceId"
       @update:index="viewing = $event"
       :shots="shots"
       @open="openShot"
@@ -164,7 +165,7 @@ async function confirmDelete() {
       @delete="deleting = [$event]"
       @close="viewing = null"
     />
-    <ScreenshotEditor v-if="editing" :item="{ ...mediaRef(editing), path: editing.path }" @close="editing = null" @saved="reloadEdited" />
+    <ScreenshotEditor v-if="editing" :item="mediaRef(editing)" @close="editing = null" @saved="reloadEdited" />
 
     <ConfirmDialog
       v-if="deleting.length"
