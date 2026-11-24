@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ExternalLink, FolderOpen, Film, RefreshCw, X } from '@lucide/vue'
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import * as api from '../api/commands'
 import type { MediaItem } from '../api/types'
 import { t } from '../i18n'
@@ -8,6 +8,7 @@ import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
 import SelectMenu from '../components/SelectMenu.vue'
 import MediaActions from '../components/MediaActions.vue'
+import VideoPlayer from '../components/VideoPlayer.vue'
 
 const instances = useInstancesStore()
 const tasks = useTasksStore()
@@ -18,6 +19,7 @@ const type = ref('all')
 const instance = ref('all')
 const selected = ref<MediaItem | null>(null)
 const preview = ref<MediaItem | null>(null)
+const previewPanel = ref<HTMLElement | null>(null)
 const typeOptions = computed(() => [
   { value: 'all', label: t.gallery.allTypes },
   { value: 'image', label: t.gallery.images },
@@ -39,7 +41,6 @@ function contextKey(item: MediaItem, event: KeyboardEvent) {
   if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) showContext(item, event)
 }
 async function changed() { preview.value = null; selected.value = null; await load() }
-const videoError = ref(false)
 const filtered = computed(() => items.value.filter((item) =>
   (type.value === 'all' || item.kind === type.value) &&
   (instance.value === 'all' || (instance.value === 'shared' ? item.instanceId === null : item.instanceId === instance.value)),
@@ -51,7 +52,12 @@ async function load() {
   catch (e) { error.value = String(e) }
   finally { loading.value = false }
 }
-function view(item: MediaItem) { selected.value = item; preview.value = item; videoError.value = false }
+async function view(item: MediaItem) {
+  selected.value = item
+  preview.value = item
+  await nextTick()
+  previewPanel.value?.scrollIntoView({ block: 'nearest' })
+}
 function openSelected() { if (preview.value) void tasks.guard(() => api.openMedia(preview.value!)) }
 function openShared(source: 'sharedScreenshots' | 'sharedVideos') { void tasks.guard(() => api.openMediaFolder(source)) }
 onMounted(load)
@@ -69,17 +75,14 @@ onMounted(load)
       <SelectMenu v-model="type" class="w-44" :options="typeOptions" :aria-label="t.gallery.allTypes" />
       <SelectMenu v-model="instance" class="w-44" :options="instanceOptions" :aria-label="t.gallery.allInstances" />
     </div>
-    <div v-if="preview" class="card flex flex-col gap-3 p-3">
+    <div v-if="preview" ref="previewPanel" class="card flex flex-col gap-3 p-3">
       <div class="flex items-center gap-2">
         <span class="min-w-0 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
-        <button class="btn" @click="openSelected"><ExternalLink :size="15" />{{ t.gallery.open }}</button>
+        <button v-if="preview.kind === 'image'" class="btn" @click="openSelected"><ExternalLink :size="15" />{{ t.gallery.open }}</button>
         <button class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
       </div>
       <img v-if="preview.kind === 'image'" :src="api.fileUrl(preview.path)" :alt="preview.fileName" class="max-h-[65vh] w-full object-contain" />
-      <template v-else>
-        <video :key="preview.path" :src="api.fileUrl(preview.path)" controls class="max-h-[65vh] w-full" @error="videoError = true" />
-        <p v-if="videoError" role="alert" class="text-muted">{{ t.gallery.videoError }}</p>
-      </template>
+      <VideoPlayer v-else :key="preview.path" :src="api.fileUrl(preview.path)" :title="preview.fileName" @open-external="openSelected" />
     </div>
     <p v-if="loading" class="py-10 text-center text-faint">{{ t.common.loading }}</p>
     <div v-else-if="error" role="alert" class="py-10 text-center"><p>{{ t.gallery.error }}</p><p class="mt-1 text-faint">{{ error }}</p><button class="btn mt-3" @click="load">{{ t.gallery.retry }}</button></div>
