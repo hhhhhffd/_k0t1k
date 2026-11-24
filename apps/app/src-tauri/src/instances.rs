@@ -90,7 +90,7 @@ pub async fn create_instance(app: AppHandle, state: State<'_, AppState>, request
         specs.push(spec(client.uid(), client.default_version().to_owned()));
     }
     // Resolving also checks that every chosen version exists and fits together.
-    let (components, _) = game::resolve(&state.paths, specs.clone()).await?;
+    let (components, _) = game::resolve(&state.paths, &state.http, specs.clone()).await?;
 
     let manager = state.instances.clone();
     let new = NewInstance { name, icon: Some(request.icon), group: request.group, components: specs, managed_pack: None };
@@ -194,9 +194,9 @@ pub async fn change_instance_versions(
     // does not fit the new Minecraft version later would fail.
     if specs.iter().any(|c| c.disabled) {
         let enabled = specs.iter().cloned().map(|c| ComponentSpec { disabled: false, ..c }).collect();
-        game::resolve(&state.paths, enabled).await?;
+        game::resolve(&state.paths, &state.http, enabled).await?;
     }
-    let (components, _) = game::resolve(&state.paths, specs.clone()).await?;
+    let (components, _) = game::resolve(&state.paths, &state.http, specs.clone()).await?;
 
     let instance = blocking(move || manager.update(&instance_id, |instance| instance.components = specs)).await?;
     game::cancel_game_install(&app, &state, &instance.id);
@@ -229,7 +229,7 @@ pub async fn set_component_disabled(
     .components;
     let component = specs.iter_mut().find(|c| c.uid == uid).ok_or_else(|| AppError::new("the instance has no such component"))?;
     component.disabled = disabled;
-    let (components, _) = game::resolve(&state.paths, specs.clone()).await?;
+    let (components, _) = game::resolve(&state.paths, &state.http, specs.clone()).await?;
 
     let instance = blocking(move || manager.update(&instance_id, |instance| instance.components = specs)).await?;
     game::cancel_game_install(&app, &state, &instance.id);

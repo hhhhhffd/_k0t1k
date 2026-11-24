@@ -144,6 +144,7 @@ const defaultSettings: GlobalSettings = {
   discord: { enabled: true },
   overlay: { enabled: false },
   updates: { checkOnStartup: true },
+  proxy: { enabled: false, endpoint: '', passToMinecraft: false },
   onboarding: { keepPortableAt: null, createdShortcuts: [], welcomeDone: false, checklistHidden: false, instanceTourDone: false },
   sharedFoldersDefault: ['resourcepacks', 'shaderpacks'],
   accounts: [{ id: 'acc-1', name: 'k0t1k_player', kind: 'offline' }],
@@ -682,7 +683,9 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
     case 'save_settings': {
       // Like the backend, the onboarding record belongs to its own commands
       const { onboarding } = settings
-      settings = { ...clone(a.settings as GlobalSettings), onboarding }
+      const next = a.settings as GlobalSettings
+      if (next.proxy.endpoint.includes('@')) throw new Error('Proxy credentials are not supported')
+      settings = { ...clone(next), onboarding }
       persistSettings()
       return undefined
     }

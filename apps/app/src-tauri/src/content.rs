@@ -427,7 +427,7 @@ pub async fn import_prism_instance(app: AppHandle, state: State<'_, AppState>, p
     if let Some(loader) = loader.filter(|loader| Some(*loader) != loader_of_components(&imported.components)) {
         let minecraft = minecraft_of_components(&imported.components).unwrap_or_default();
         // The first entry is the best default: recommended, then the newest release.
-        let versions = MetaClient::new(&state.paths, false).loader_versions(meta_loader(loader), minecraft).await?;
+        let versions = MetaClient::with_http(&state.paths, false, state.http.clone()).loader_versions(meta_loader(loader), minecraft).await?;
         let best = versions.first().ok_or_else(|| k0t1k_core::Error::Other(tr_fmt!("No {} version exists for Minecraft {}", "Нет версии {} для Minecraft {}", loader.modrinth_id(), minecraft)))?;
         imported.components = prism::with_loader(imported.components, loader, &best.version);
     }
@@ -437,7 +437,7 @@ pub async fn import_prism_instance(app: AppHandle, state: State<'_, AppState>, p
 
     let work = async {
         // Resolving also checks that the instance's Minecraft and loader versions exist.
-        let (components, _) = game::resolve(&state.paths, imported.components.clone()).await?;
+        let (components, _) = game::resolve(&state.paths, &state.http, imported.components.clone()).await?;
         let new = NewInstance { name: imported.name, icon: None, group: None, components: imported.components, managed_pack: None };
         let (manager, paths, progress) = (state.instances.clone(), state.paths.clone(), progress_fn(&app, &task, &title));
         let (source, copy_task) = (imported.source, task.clone());
@@ -630,7 +630,7 @@ pub async fn update_modpack(app: AppHandle, state: State<'_, AppState>, instance
         let inspected = zip_path.clone();
         let manifest = blocking(move || inspect_modpack(&inspected)).await?;
         // Resolving also checks that the new version's Minecraft and loader exist, before any file changes.
-        let (components, _) = game::resolve(&state.paths, manifest.components.clone()).await?;
+        let (components, _) = game::resolve(&state.paths, &state.http, manifest.components.clone()).await?;
 
         let (instance_dir, game_dir) = (instance.dir(&state.paths), instance.game_dir(&state.paths));
         let (clients, pack, progress) = (state.clients.clone(), manifest.clone(), progress_fn(&app, &task, &title));
@@ -691,7 +691,7 @@ async fn create_from_pack(
     let inspected = zip_path.clone();
     let manifest = blocking(move || inspect_modpack(&inspected)).await?;
     // Resolving also checks that the pack's Minecraft and loader versions exist.
-    let (components, _) = game::resolve(&state.paths, manifest.components.clone()).await?;
+    let (components, _) = game::resolve(&state.paths, &state.http, manifest.components.clone()).await?;
 
     // An instance zip brings its own notes, icon, settings and the pack it was installed from.
     let from_zip = match &manifest.source {

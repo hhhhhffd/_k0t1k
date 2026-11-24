@@ -208,6 +208,7 @@ export interface GlobalSettings {
   discord: { enabled: boolean }
   overlay: { enabled: boolean }
   updates: { checkOnStartup: boolean }
+  proxy: { enabled: boolean; endpoint: string; passToMinecraft: boolean }
   /** Owned by the onboarding commands: `save_settings` never overwrites it. */
   onboarding: {
     keepPortableAt: string | null

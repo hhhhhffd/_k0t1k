@@ -422,7 +422,7 @@ async fn prepare(
 ) -> CommandResult<LaunchCommand> {
     let paths = &state.paths;
 
-    let (components, online) = game::resolve(paths, instance.components.clone()).await?;
+    let (components, online) = game::resolve(paths, &state.http, instance.components.clone()).await?;
     // Only the Java requirements are needed from this profile; natives depend on the chosen Java.
     let preliminary = LaunchProfile::build(&components, RuntimeContext::host(game::host_java_arch()))?;
     let installing = state.install_lock.lock().await;
@@ -469,7 +469,8 @@ async fn prepare(
         run_hook("pre-launch", &settings.commands.pre_launch, &game_dir).await?;
     }
 
-    let extra_jvm_args = cmdline::split(&settings.jvm_args)?;
+    let mut extra_jvm_args = cmdline::split(&settings.jvm_args)?;
+    extra_jvm_args.extend(k0t1k_core::settings::GlobalSettings::load(paths)?.proxy.jvm_args()?);
     let (min_memory_mb, max_memory_mb) = if settings.memory.auto {
         let tuning = tune(total_memory_mib());
         log.line("launcher", &tr_fmt!("Memory picked automatically: {}-{} MiB", "Автоподбор памяти: {}-{} МиБ", tuning.min_mib, tuning.max_mib));
