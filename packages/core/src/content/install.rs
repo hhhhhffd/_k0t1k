@@ -20,6 +20,7 @@ use crate::progress::{ProgressEvent, ProgressFn};
 /// Prism stops following dependency chains at this depth.
 const MAX_DEPENDENCY_DEPTH: usize = 20;
 const PARALLEL_UPDATE_LOOKUPS: usize = 8;
+const PARALLEL_LOCAL_DEPENDENCY_LOOKUPS: usize = 8;
 
 /// Fabric to Quilt replacements `(platform, fabric project id, quilt project id)`; Quilt runs Fabric
 /// mods, so the Fabric project is the fallback when the Quilt one has no matching version.
@@ -515,9 +516,20 @@ pub async fn install_missing_mod_dependencies(
     };
     let mut parents: Option<Vec<ProjectVersion>> = None;
     let mut attempted = HashSet::new();
+    let mut version_cache = HashMap::new();
     let mut downloads = 0;
     let mut lookups = 0;
     loop {
+        progress(ProgressEvent {
+            task: "dependencies".to_owned(),
+            stage: if report.installed.is_empty() {
+                crate::i18n::tr("Checking dependency files", "Проверка файлов зависимостей")
+            } else {
+                crate::i18n::tr("Final dependency check", "Итоговая проверка зависимостей")
+            }.to_owned(),
+            done: 0,
+            total: 0,
+        });
         let state = scan_mod_dependencies(ctx, incoming, loader).await?;
         if state.missing.is_empty()
             || report.installed.len() >= MAX_LOCAL_DEPENDENCY_INSTALLS
@@ -562,11 +574,18 @@ pub async fn install_missing_mod_dependencies(
                 break;
             }
             lookups += 1;
+            progress(ProgressEvent {
+                task: format!("dependency:{id}"),
+                stage: crate::i18n::tr("Searching for dependencies", "Поиск зависимостей").to_owned(),
+                done: 0,
+                total: 0,
+            });
             let candidates = local_dependency_candidates(
                 clients,
                 ctx,
                 parents.as_deref().unwrap_or_default(),
                 &id,
+                &mut version_cache,
             )
             .await?;
             for version in candidates {
@@ -610,12 +629,18 @@ pub async fn install_missing_mod_dependencies(
                 let path = staging.0.join("candidate.jar");
                 progress(ProgressEvent {
                     task: format!("dependency:{id}"),
-                    stage: format!("Checking dependency {id}"),
+                    stage: crate::i18n::tr("Downloading dependency candidate", "Скачивание кандидата зависимости").to_owned(),
                     done: 0,
-                    total: 1,
+                    total: 0,
                 });
                 downloads += 1;
                 download_checked(&clients.http, url, &path, Some(&checksum)).await?;
+                progress(ProgressEvent {
+                    task: format!("dependency:{id}"),
+                    stage: crate::i18n::tr("Checking downloaded dependency", "Проверка скачанной зависимости").to_owned(),
+                    done: 0,
+                    total: 0,
+                });
                 let candidate = path.clone();
                 let descriptors = tokio::task::spawn_blocking(move || {
                     modcompat::descriptors_of_jar(std::fs::File::open(&candidate).at(&candidate)?)
@@ -647,12 +672,6 @@ pub async fn install_missing_mod_dependencies(
                     file_name: name,
                     is_dependency: true,
                 });
-                progress(ProgressEvent {
-                    task: format!("dependency:{id}"),
-                    stage: format!("Installed dependency {id}"),
-                    done: 1,
-                    total: 1,
-                });
                 installed = Some(version);
                 break;
             }
@@ -664,6 +683,12 @@ pub async fn install_missing_mod_dependencies(
             Some(version) => parents.get_or_insert_default().push(version),
             None => {
                 // Do not assume the attempted downloads worked: report the current requirements.
+                progress(ProgressEvent {
+                    task: "dependencies".to_owned(),
+                    stage: crate::i18n::tr("Final dependency check", "Итоговая проверка зависимостей").to_owned(),
+                    done: 0,
+                    total: 0,
+                });
                 report.unresolved_dependencies =
                     scan_mod_dependencies(ctx, incoming, loader).await?.missing;
                 return Ok(report);
@@ -677,6 +702,7 @@ async fn local_dependency_candidates(
     ctx: &InstallContext,
     parents: &[ProjectVersion],
     id: &str,
+    version_cache: &mut HashMap<String, Vec<ProjectVersion>>,
 ) -> Result<Vec<ProjectVersion>> {
     // Catalog pins are hints about the project, but must also be respected when selecting its version.
     let mut projects: BTreeMap<String, HashSet<String>> = BTreeMap::new();
@@ -730,20 +756,38 @@ async fn local_dependency_candidates(
         !parent_projects.contains(project.as_str()) && seen.insert(project.clone())
     });
     let mut candidates = Vec::new();
-    for project in project_ids.into_iter().take(MAX_LOCAL_DEPENDENCY_PROJECTS) {
-        let lookup = clients
-            .modrinth
-            .versions(
-                &project,
-                std::slice::from_ref(&ctx.game_version),
-                &ctx.loaders,
-            )
-            .await;
+    // Only read-only catalog requests are concurrent. Dropping the stream cancels outstanding
+    // requests, and buffered preserves the original project and error ordering.
+    let projects: Vec<_> = project_ids
+        .into_iter()
+        .take(MAX_LOCAL_DEPENDENCY_PROJECTS)
+        .map(|project| {
+            let cached = version_cache.get(&project).cloned();
+            (project, cached)
+        })
+        .collect();
+    let mut lookups = stream::iter(projects.into_iter().map(|(project, cached)| async move {
+        let result = match cached {
+            Some(versions) => Ok(versions),
+            None => clients
+                .modrinth
+                .versions(
+                    &project,
+                    std::slice::from_ref(&ctx.game_version),
+                    &ctx.loaders,
+                )
+                .await,
+        };
+        (project, result)
+    }))
+    .buffered(PARALLEL_LOCAL_DEPENDENCY_LOOKUPS);
+    while let Some((project, lookup)) = lookups.next().await {
         let mut versions = match lookup {
             Ok(versions) => versions,
-            Err(error) if is_catalog_not_found(&error) => continue,
+            Err(error) if is_catalog_not_found(&error) => Vec::new(),
             Err(error) => return Err(error),
         };
+        version_cache.insert(project, versions.clone());
         versions.retain(|version| {
             !parent_projects.contains(version.project_id.as_str())
                 && version.game_versions.iter().any(|game| {
@@ -1473,14 +1517,28 @@ mod tests {
             };
             (200, serde_json::to_vec(&value).unwrap())
         }).await;
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = events.clone();
+        let progress: ProgressFn = std::sync::Arc::new(move |event| recorded.lock().unwrap().push(event));
         let report = install_missing_mod_dependencies(
             &server.clients,
             &ctx,
             &[incoming],
-            &crate::progress::no_progress(),
+            &progress,
         )
         .await
         .unwrap();
+        let events = events.lock().unwrap();
+        assert!(events.iter().all(|event| event.done == 0 && event.total == 0));
+        for stage in [
+            crate::i18n::tr("Checking dependency files", "Проверка файлов зависимостей"),
+            crate::i18n::tr("Searching for dependencies", "Поиск зависимостей"),
+            crate::i18n::tr("Downloading dependency candidate", "Скачивание кандидата зависимости"),
+            crate::i18n::tr("Checking downloaded dependency", "Проверка скачанной зависимости"),
+            crate::i18n::tr("Final dependency check", "Итоговая проверка зависимостей"),
+        ] {
+            assert!(events.iter().any(|event| event.stage == stage), "missing stage: {stage}");
+        }
         assert_eq!(report.installed.len(), 2);
         assert!(
             report
@@ -1515,6 +1573,27 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".mod-dependency-")
         }));
+    }
+
+    #[tokio::test]
+    async fn local_dependency_candidates_cache_catalog_versions_for_the_operation() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed = requests.clone();
+        let server = CatalogServer::new(move |_, path| match path.split('?').next().unwrap() {
+            "/search" => (200, br#"{"hits":[],"offset":0,"total_hits":0}"#.to_vec()),
+            "/project/shared/version" => {
+                observed.fetch_add(1, Ordering::SeqCst);
+                (200, b"[]".to_vec())
+            }
+            _ => (404, b"{}".to_vec()),
+        }).await;
+        let mut cache = HashMap::new();
+        for _ in 0..2 {
+            assert!(local_dependency_candidates(&server.clients, &ctx(&[Loader::Fabric]), &[], "shared", &mut cache)
+                .await.unwrap().is_empty());
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
