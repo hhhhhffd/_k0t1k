@@ -125,12 +125,21 @@ async function resetIcon() {
   if (saved) draft.icon = saved.icon
 }
 
-/** Toggle for one override group: off -> inherit (group removed), on -> start from the global value. */
-function overrideModel<K extends keyof InstanceSettings>(key: K, fromGlobal: () => InstanceSettings[K]) {
+/** Inactive values are displayed but never passed to the launcher's settings resolver. */
+type OverrideKey = 'java' | 'memory' | 'jvmArgs' | 'window' | 'commands'
+function overrideModel<K extends OverrideKey>(key: K, fromGlobal: () => InstanceSettings[K]) {
   return computed({
     get: () => draft.settings[key] != null,
     set: (on: boolean) => {
-      draft.settings[key] = on ? fromGlobal() : undefined
+      const inactive = draft.settings.inactive ?? (draft.settings.inactive = {})
+      if (on) {
+        draft.settings[key] = inactive[key] ?? fromGlobal()
+        delete inactive[key]
+        if (!Object.keys(inactive).length) draft.settings.inactive = undefined
+      } else {
+        inactive[key] = draft.settings[key]
+        draft.settings[key] = undefined
+      }
       markDirty(true)
     },
   })
@@ -147,11 +156,11 @@ const overlayOptions = computed(() => [
   { value: false, label: t.iset.overlayOff },
 ])
 
-// Views of each group: the override when set, otherwise the (read-only) global value.
-const javaView = computed(() => draft.settings.java ?? global.value?.java ?? { path: null, autoSelect: true, autoDownload: true })
-const memoryView = computed(() => draft.settings.memory ?? global.value?.memory ?? { minMib: 512, maxMib: 4096, auto: false })
-const windowView = computed(() => draft.settings.window ?? global.value?.window ?? { width: 854, height: 480, maximized: false })
-const commandsView = computed(() => draft.settings.commands ?? global.value?.commands ?? { preLaunch: '', postExit: '', wrapper: '' })
+// Show the saved inactive value while inheriting, or the global value if none was saved.
+const javaView = computed(() => draft.settings.java ?? draft.settings.inactive?.java ?? global.value?.java ?? { path: null, autoSelect: true, autoDownload: true })
+const memoryView = computed(() => draft.settings.memory ?? draft.settings.inactive?.memory ?? global.value?.memory ?? { minMib: 512, maxMib: 4096, auto: false })
+const windowView = computed(() => draft.settings.window ?? draft.settings.inactive?.window ?? global.value?.window ?? { width: 854, height: 480, maximized: false })
+const commandsView = computed(() => draft.settings.commands ?? draft.settings.inactive?.commands ?? global.value?.commands ?? { preLaunch: '', postExit: '', wrapper: '' })
 
 async function save() {
   clearTimeout(saveTimer)
@@ -306,7 +315,7 @@ async function save() {
             class="input font-mono"
             rows="2"
             :disabled="disabled"
-            :value="draft.settings.jvmArgs ?? global.jvmArgs"
+            :value="draft.settings.jvmArgs ?? draft.settings.inactive?.jvmArgs ?? global.jvmArgs"
             @input="draft.settings.jvmArgs = ($event.target as HTMLTextAreaElement).value"
           />
         </template>

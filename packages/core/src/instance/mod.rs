@@ -73,6 +73,24 @@ pub struct InstanceSettings {
     /// Whether the in-game overlay is loaded; `None` follows the global setting.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub overlay: Option<bool>,
+    /// Previously edited values for groups currently following global settings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inactive: Option<InactiveInstanceSettings>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InactiveInstanceSettings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub java: Option<JavaSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemorySettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jvm_args: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowSettings>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<CommandSettings>,
 }
 
 /// Instance overrides merged over the global settings; what a launch actually uses.
@@ -213,6 +231,26 @@ mod tests {
         assert_eq!(overridden.jvm_args, "");
         assert_eq!(overridden.java.path, Some("/opt/jdk/bin/java".into()));
         assert_eq!(overridden.window, global.window);
+    }
+
+    #[test]
+    fn inactive_values_round_trip_without_affecting_effective_settings() {
+        let global = GlobalSettings { jvm_args: "global".into(), ..GlobalSettings::default() };
+        let json = r#"{"inactive":{"java":{"path":"/custom/java"},"memory":{"minMib":1024,"maxMib":8192},"jvmArgs":"","window":{"width":1920,"height":1080},"commands":{"preLaunch":"custom"}}}"#;
+        let settings: InstanceSettings = serde_json::from_str(json).unwrap();
+        let effective = settings.resolve(&global);
+        assert_eq!(effective.java, global.java);
+        assert_eq!(effective.memory, global.memory);
+        assert_eq!(effective.jvm_args, global.jvm_args);
+        assert_eq!(effective.window, global.window);
+        assert_eq!(effective.commands, global.commands);
+        let round_trip: InstanceSettings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(round_trip, settings);
+        assert_eq!(round_trip.inactive.unwrap().jvm_args.as_deref(), Some(""));
+
+        let legacy: InstanceSettings = serde_json::from_str(r#"{"jvmArgs":""}"#).unwrap();
+        assert!(legacy.inactive.is_none());
+        assert_eq!(legacy.resolve(&global).jvm_args, "");
     }
 
     #[test]

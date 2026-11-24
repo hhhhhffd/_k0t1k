@@ -456,7 +456,7 @@ export const ru: Dictionary = {
     joinServerHint: 'Адрес сервера, например mc.example.com или mc.example.com:25565. Пусто — не подключаться.',
     javaPathPlaceholder: 'Путь к javaw.exe или java',
     browse: 'Обзор…',
-    globalValue: 'Глобальное значение',
+    globalValue: 'Используется глобальное',
     ownValue: 'Своё значение',
     overrideHere: 'Изменить для этого экземпляра',
     resetToGlobal: 'Сбросить к глобальным',

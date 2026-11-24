@@ -455,7 +455,7 @@ export const en = {
     joinServerHint: 'Server address, for example mc.example.com or mc.example.com:25565. Leave empty to not join.',
     javaPathPlaceholder: 'Path to javaw.exe or java',
     browse: 'Browse…',
-    globalValue: 'Global value',
+    globalValue: 'Uses global',
     ownValue: 'Own value',
     overrideHere: 'Change for this instance',
     resetToGlobal: 'Reset to global',

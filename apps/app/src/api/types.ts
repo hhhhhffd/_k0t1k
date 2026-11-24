@@ -79,6 +79,8 @@ export interface InstanceSettings {
   env?: Record<string, string> | null
   /** `null`/absent follows the global setting. */
   overlay?: boolean | null
+  /** Saved values for inactive override groups; never used when launching. */
+  inactive?: Pick<InstanceSettings, 'java' | 'memory' | 'jvmArgs' | 'window' | 'commands'> | null
 }
 
 /** Folders that can be shared between instances; mods, config and saves never are. */
