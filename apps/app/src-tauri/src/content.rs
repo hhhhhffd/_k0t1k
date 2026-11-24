@@ -22,7 +22,7 @@ use k0t1k_core::instance::archive::read_custom_icon;
 use k0t1k_core::instance::icon::custom_file_name;
 use k0t1k_core::instance::discover;
 use k0t1k_core::instance::prism::{self, PrismInstanceInfo};
-use k0t1k_core::instance::{Instance, ManagedPack, ManagedPlatform, NewInstance};
+use k0t1k_core::instance::{Instance, ManagedPack, ManagedPlatform, NewInstance, SharedFolder, provenance};
 use k0t1k_core::launch::tuning::cap_recommended_ram;
 use k0t1k_core::settings::{MemorySettings, total_memory_mib};
 use serde::{Deserialize, Serialize};
@@ -117,6 +117,17 @@ pub(crate) async fn instance_of(state: &AppState, instance_id: &str) -> CommandR
     blocking(move || manager.get(&id)).await
 }
 
+/// Serializes launcher-side writes to shared folders with sharing changes.
+pub(crate) static SHARED_FILES_EDIT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+pub(crate) fn shared_resource_folder(kind: ResourceKind) -> Option<SharedFolder> {
+    match kind {
+        ResourceKind::ResourcePack => Some(SharedFolder::Resourcepacks),
+        ResourceKind::ShaderPack => Some(SharedFolder::Shaderpacks),
+        _ => None,
+    }
+}
+
 pub(crate) fn install_context(state: &AppState, instance: &Instance) -> CommandResult<InstallContext> {
     let game_version = instance
         .components
@@ -208,15 +219,42 @@ pub async fn install_version(
         return Err(AppError::new("only mods, resource packs, shaders and data packs can be installed into an instance"));
     }
     let state = state.inner().clone();
+    let version = fetch_version(&state, platform, &project_id, &version_id).await?;
+    let shared = shared_resource_folder(kind);
+    let _shared_edit = if shared.is_some() { Some(SHARED_FILES_EDIT.lock().await) } else { None };
     let instance = instance_of(&state, &instance_id).await?;
     let ctx = install_context(&state, &instance)?;
-    let version = fetch_version(&state, platform, &project_id, &version_id).await?;
+    let shared = shared.filter(|folder| instance.shared_folders.contains(folder));
 
     let task = format!("install:{instance_id}:{}", version.id);
     let title = tr_fmt!("Installing: {}", "Установка: {}", version.name);
     let progress = progress_fn(&app, &task, &title);
     tracked(&app, &task, &title, async {
-        Ok(core_content::install_version(&state.clients, &ctx, kind, &version, &progress).await?)
+        let (previous, existing) = if shared.is_some() {
+            let dir = ctx.game_dir.join(kind.folder());
+            let index = core_content::packwiz::index_dir(&ctx.game_dir, kind);
+            let (platform, id) = (version.platform, version.project_id.clone());
+            blocking(move || {
+                let previous = core_content::packwiz::find_by_project(&index, platform, &id)?;
+                let names = match std::fs::read_dir(&dir) {
+                    Ok(entries) => entries.map(|entry| entry.map(|entry| entry.file_name().to_string_lossy().to_lowercase()))
+                        .collect::<std::io::Result<std::collections::HashSet<_>>>().at(&dir)?,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => std::collections::HashSet::new(),
+                    Err(error) => return Err(error).at(&dir),
+                };
+                Ok((previous, names))
+            }).await?
+        } else { (None, Default::default()) };
+        let report = core_content::install_version(&state.clients, &ctx, kind, &version, &progress).await?;
+        if let Some(folder) = shared.filter(|_| previous.is_none()) {
+            let paths = state.paths.clone();
+            let names = report.installed.iter().filter(|file| !file.is_dependency).filter_map(|file| {
+                let lower = file.file_name.to_lowercase();
+                (!existing.contains(&lower) && !existing.contains(&format!("{lower}.disabled"))).then(|| file.file_name.clone())
+            }).collect::<Vec<_>>();
+            blocking(move || provenance::record_shared_files(&paths, &instance, folder, names.iter().map(String::as_str))).await?;
+        }
+        Ok(report)
     })
     .await
 }

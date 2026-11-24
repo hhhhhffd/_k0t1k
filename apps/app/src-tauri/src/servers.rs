@@ -21,7 +21,7 @@ pub async fn add_server(state: State<'_, AppState>, instance_id: String, server:
     ensure_stopped(&state, &instance_id)?;
     let instance = instance_of(&state, &instance_id).await?;
     let paths = state.paths.clone();
-    blocking(move || servers::edit_list(&paths, &instance, |dir| servers::add(dir, &server))).await
+    blocking(move || servers::add_to_instance(&paths, &instance, &server)).await
 }
 
 #[tauri::command]
@@ -29,7 +29,7 @@ pub async fn update_server(state: State<'_, AppState>, instance_id: String, inde
     ensure_stopped(&state, &instance_id)?;
     let instance = instance_of(&state, &instance_id).await?;
     let paths = state.paths.clone();
-    blocking(move || servers::edit_list(&paths, &instance, |dir| servers::update(dir, index, &server))).await
+    blocking(move || servers::update_in_instance(&paths, &instance, index, &server)).await
 }
 
 #[tauri::command]

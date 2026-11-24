@@ -14,6 +14,7 @@ use k0t1k_core::instance::archive::{self, ExportEntry, ExportFilter};
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, State};
 
+use crate::content::{SHARED_FILES_EDIT, instance_of, shared_resource_folder};
 use crate::error::{AppError, CommandResult, blocking, run_unsend};
 use crate::events::{progress_fn, tracked};
 use crate::state::AppState;
@@ -119,9 +120,20 @@ pub async fn add_local_files_to_instance(
     kind: Option<ResourceKind>,
     paths: Vec<String>,
 ) -> CommandResult<k0t1k_core::content::AddFilesReport> {
-    let game_dir = game_dir_of(&state, &instance_id).await?;
+    let _shared_edit = SHARED_FILES_EDIT.lock().await;
+    let instance = instance_of(&state, &instance_id).await?;
+    let storage = state.paths.clone();
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    blocking(move || add_local_files(&game_dir, kind, &paths)).await
+    blocking(move || {
+        let report = add_local_files(&instance.game_dir(&storage), kind, &paths)?;
+        for resource_kind in [ResourceKind::ResourcePack, ResourceKind::ShaderPack] {
+            if let Some(folder) = shared_resource_folder(resource_kind) {
+                let names = report.added.iter().filter(|file| file.kind == resource_kind).map(|file| file.file_name.as_str());
+                k0t1k_core::instance::provenance::record_shared_files(&storage, &instance, folder, names)?;
+            }
+        }
+        Ok(report)
+    }).await
 }
 
 /// Looks for the files of `files` in `folder` (the Downloads folder when `null`) and copies the

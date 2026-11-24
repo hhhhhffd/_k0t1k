@@ -9,6 +9,7 @@ mod manager;
 mod nbt;
 pub mod options;
 pub mod prism;
+pub mod provenance;
 pub mod servers;
 pub mod worlds;
 

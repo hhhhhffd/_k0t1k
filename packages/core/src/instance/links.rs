@@ -14,7 +14,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::fsutil::{create_dir_link, is_link, remove_link, unique_path};
-use super::servers;
+use super::{provenance, servers};
 use crate::error::{Error, IoContext, Result};
 use crate::paths::Paths;
 
@@ -75,8 +75,18 @@ pub fn enable_shared(paths: &Paths, game_dir: &Path, folder: SharedFolder) -> Re
     } else if link.is_dir() {
         for entry in std::fs::read_dir(&link).at(&link)? {
             let entry = entry.at(&link)?;
-            let target = unique_path(&shared, &entry.file_name().to_string_lossy());
+            let name = entry.file_name();
+            let target = unique_path(&shared, &name.to_string_lossy());
+            let digest = provenance::fingerprint(&entry.path())?;
             std::fs::rename(entry.path(), &target).at(&target)?;
+            if let (Some(name), Some(digest)) = (target.file_name().and_then(std::ffi::OsStr::to_str), digest)
+                && let Err(error) = provenance::record(game_dir, folder, [(name.to_owned(), digest)].into())
+            {
+                if let Err(rollback) = std::fs::rename(&target, entry.path()) {
+                    return Err(Error::Other(format!("{error}; could not restore {}: {rollback}", target.display())));
+                }
+                return Err(error);
+            }
         }
         std::fs::remove_dir(&link).at(&link)?;
     } else if link.exists() {
@@ -90,21 +100,37 @@ pub fn enable_shared(paths: &Paths, game_dir: &Path, folder: SharedFolder) -> Re
     create_dir_link(&shared, &link)
 }
 
-/// Unlink the folder and leave the instance an empty one; the shared content stays only in `shared/`.
-/// For the server list the synchronised copy is deleted. Does nothing when the folder is not shared.
-pub fn disable_shared(_paths: &Paths, game_dir: &Path, folder: SharedFolder) -> Result<()> {
+/// Switch to a local copy of the files attributed to this instance. Unknown and other instances'
+/// files stay in `shared/`; nothing in the shared folder is deleted.
+pub fn disable_shared(paths: &Paths, game_dir: &Path, folder: SharedFolder) -> Result<()> {
     let link = game_dir.join(folder.dir_name());
     if !folder.is_linked() {
-        return match std::fs::remove_file(&link) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error).at(&link),
-            _ => Ok(()),
-        };
+        return servers::disable_shared_list(paths, game_dir);
     }
     if !is_link(&link) {
         return Ok(());
     }
-    remove_link(&link)?;
-    std::fs::create_dir_all(&link).at(&link)
+    let shared = paths.shared_dir().join(folder.dir_name());
+    if std::fs::canonicalize(&link).at(&link)? != std::fs::canonicalize(&shared).at(&shared)? {
+        return Err(Error::Other(format!("{} does not point at the shared folder", link.display())));
+    }
+    let staged = game_dir.join(format!(".shared-detach-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&staged).at(&staged)?;
+    let result = (|| {
+        provenance::copy_owned(game_dir, folder, &shared, &staged)?;
+        remove_link(&link)?;
+        if let Err(error) = std::fs::rename(&staged, &link).at(&link) {
+            if let Err(rollback) = create_dir_link(&shared, &link) {
+                return Err(Error::Other(format!("{error}; could not restore shared link: {rollback}")));
+            }
+            return Err(error);
+        }
+        Ok(())
+    })();
+    if result.is_err() && let Err(error) = std::fs::remove_dir_all(&staged) {
+        tracing::warn!("could not remove shared-folder staging {}: {error}", staged.display());
+    }
+    result
 }
 
 /// Remove every shared-folder link of a game dir, leaving the shared content untouched. Used before
@@ -183,6 +209,26 @@ mod tests {
     }
 
     #[test]
+    fn detach_keeps_confirmed_new_files_but_not_replaced_or_unknown_files() {
+        let (_dir, paths, game) = setup();
+        let mut instance = super::super::Instance::from_json(br#"{"name":"A","components":[],"created":"2026-01-01T00:00:00Z","sharedFolders":["resourcepacks"]}"#).unwrap();
+        instance.id = "a".to_owned();
+        enable_shared(&paths, &game, PACKS).unwrap();
+        let folder = game.join("resourcepacks");
+        for name in ["own.zip", "replaced.zip", "unknown.zip"] {
+            std::fs::write(folder.join(name), "mine").unwrap();
+        }
+        provenance::record_shared_files(&paths, &instance, PACKS, ["own.zip", "replaced.zip"]).unwrap();
+        std::fs::rename(folder.join("own.zip"), folder.join("own.zip.disabled")).unwrap();
+        std::fs::write(folder.join("replaced.zip"), "another instance").unwrap();
+        disable_shared(&paths, &game, PACKS).unwrap();
+        assert_eq!(std::fs::read(folder.join("own.zip.disabled")).unwrap(), b"mine");
+        assert!(!folder.join("replaced.zip").exists());
+        assert!(!folder.join("unknown.zip").exists());
+        assert_eq!(std::fs::read_dir(paths.shared_dir().join("resourcepacks")).unwrap().count(), 3);
+    }
+
+    #[test]
     fn disable_removes_the_synchronised_server_list() {
         let (_dir, paths, game) = setup();
         std::fs::write(game.join("servers.dat"), "copy").unwrap();
@@ -217,7 +263,9 @@ mod tests {
 
         disable_shared(&paths, &game, SharedFolder::Screenshots).unwrap();
         assert!(!is_link(&game.join("screenshots")));
-        assert!(!game.join("screenshots/a (1).png").exists());
+        assert_eq!(std::fs::read(game.join("screenshots/a (1).png")).unwrap(), b"mine");
+        assert!(!game.join("screenshots/a.png").exists());
+        assert_eq!(std::fs::read(paths.shared_dir().join("screenshots/a.png")).unwrap(), b"shared");
         assert!(is_link(&game.join("shaderpacks")));
     }
 

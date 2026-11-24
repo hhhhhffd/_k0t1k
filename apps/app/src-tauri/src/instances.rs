@@ -139,6 +139,11 @@ pub async fn update_instance_settings(
     instance_id: String,
     settings: InstanceSettingsUpdate,
 ) -> CommandResult<InstanceView> {
+    let _shared_edit = crate::content::SHARED_FILES_EDIT.lock().await;
+    let current = crate::content::instance_of(&state, &instance_id).await?;
+    let _stopped = if current.shared_folders != settings.shared_folders {
+        Some(state.edit_stopped_instance(&instance_id)?)
+    } else { None };
     let manager = state.instances.clone();
     let instance = blocking(move || {
         manager.set_shared_folders(&instance_id, settings.shared_folders)?;

@@ -24,7 +24,7 @@ use serde_json::Value;
 use tauri::State;
 use tauri::ipc::{InvokeBody, Request, Response};
 
-use crate::content::instance_of;
+use crate::content::{SHARED_FILES_EDIT, instance_of, shared_resource_folder};
 use crate::error::{AppError, CommandResult, blocking};
 use crate::state::AppState;
 
@@ -343,9 +343,18 @@ pub async fn save_resource_file(state: State<'_, AppState>, request: Request<'_>
         .ok()
         .and_then(|json| serde_json::from_slice(&json).ok())
         .ok_or_else(|| AppError::new("bad arguments"))?;
-    let game_dir = instance_of(&state, &args.instance_id).await?.game_dir(&state.paths);
+    let folder = shared_resource_folder(args.kind);
+    let _shared_edit = if folder.is_some() { Some(SHARED_FILES_EDIT.lock().await) } else { None };
+    let instance = instance_of(&state, &args.instance_id).await?;
+    let paths = state.paths.clone();
     let bytes = bytes.clone();
-    blocking(move || core_content::write_resource_new(&game_dir, args.kind, &args.file_name, &bytes)).await
+    blocking(move || {
+        let name = core_content::write_resource_new(&instance.game_dir(&paths), args.kind, &args.file_name, &bytes)?;
+        if let Some(folder) = folder {
+            k0t1k_core::instance::provenance::record_shared_files(&paths, &instance, folder, [name.as_str()])?;
+        }
+        Ok(name)
+    }).await
 }
 
 #[derive(Serialize)]

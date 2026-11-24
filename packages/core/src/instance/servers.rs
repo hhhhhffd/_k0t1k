@@ -3,9 +3,10 @@
 //! favicon, `hidden` and tags of newer versions survive. The game rewrites the file when it exits, so
 //! callers must refuse to edit while the instance is running.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use futures::StreamExt;
@@ -15,12 +16,14 @@ use hickory_resolver::proto::rr::RData;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::Instance;
 use super::links::SharedFolder;
 use super::nbt::{self, Compound, Tag};
+use super::provenance;
 use crate::error::{Error, IoContext, Result};
 use crate::paths::Paths;
 
@@ -183,14 +186,33 @@ pub fn reorder(game_dir: &Path, from: usize, to: usize) -> Result<()> {
 // overlap are resolved on exit: the session that exits last keeps its own order and deletions, and
 // entries another session added to the shared file meanwhile are appended, so none are lost.
 
+static SHARED_LIST: Mutex<()> = Mutex::new(());
+
+fn shared_list_lock() -> MutexGuard<'static, ()> {
+    SHARED_LIST.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn address_key(tag: &Tag) -> String {
+    parse_entry(tag).address.trim().to_lowercase()
+}
+
+fn entry_fingerprint(tag: &Tag) -> Result<String> {
+    // Minecraft may refresh auxiliary tags (for example the favicon), but that is not a new row.
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&parse_entry(tag))?)))
+}
+
+fn record_rows(game_dir: &Path, rows: impl IntoIterator<Item = Tag>) -> Result<()> {
+    let owned = rows.into_iter().map(|tag| Ok((address_key(&tag), entry_fingerprint(&tag)?))).collect::<Result<_>>()?;
+    provenance::record(game_dir, SharedFolder::Servers, owned)
+}
+
 /// Appends the entries of `extra` whose address (case-insensitive) is not in `base` yet.
 fn merge_missing(base: &mut Compound, extra: &mut Compound) -> Result<()> {
-    let key = |tag: &Tag| parse_entry(tag).address.trim().to_lowercase();
-    let mut known: std::collections::HashSet<String> = entries_mut(base)?.iter().map(key).collect();
+    let mut known: HashSet<String> = entries_mut(base)?.iter().map(address_key).collect();
     let extra = std::mem::take(entries_mut(extra)?);
     let entries = entries_mut(base)?;
     for tag in extra {
-        if known.insert(key(&tag)) {
+        if known.insert(address_key(&tag)) {
             entries.push(tag);
         }
     }
@@ -208,12 +230,36 @@ fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
 /// Starts sharing the list: the entries of the game dir that the shared file lacks are appended to it
 /// (keeping order), then the game dir gets the shared file. Calling it again is harmless.
 pub fn enable_shared_list(paths: &Paths, game_dir: &Path) -> Result<()> {
+    let _lock = shared_list_lock();
     let shared_dir = paths.shared_dir();
     let mut shared = read_root(&shared_dir)?;
     let mut local = read_root(game_dir)?;
+    let count = entries_mut(&mut shared)?.len();
     merge_missing(&mut shared, &mut local)?;
+    record_rows(game_dir, entries_mut(&mut shared)?[count..].iter().cloned())?;
     write_root(&shared_dir, &shared)?;
     write_root(game_dir, &shared)
+}
+
+pub(super) fn disable_shared_list(paths: &Paths, game_dir: &Path) -> Result<()> {
+    let _lock = shared_list_lock();
+    let owned = provenance::owned(game_dir, SharedFolder::Servers)?;
+    let mut shared = read_root(&paths.shared_dir())?;
+    let mut local = Compound::default();
+    let restored = entries_mut(&mut local)?;
+    for tag in entries_mut(&mut shared)?.iter() {
+        if let Some(digest) = owned.get(&address_key(tag)) && *digest == entry_fingerprint(tag)? {
+            restored.push(tag.clone());
+        }
+    }
+    if !restored.is_empty() {
+        return write_root(game_dir, &local);
+    }
+    let old = game_dir.join(SERVERS_FILE);
+    match std::fs::remove_file(&old) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error).at(&old),
+        _ => Ok(()),
+    }
 }
 
 /// The directory whose `servers.dat` is the list of the instance: the shared one when the instance
@@ -228,16 +274,57 @@ pub fn list_dir(paths: &Paths, instance: &Instance) -> PathBuf {
 
 /// Runs an edit on the instance's list and, for a shared list, copies the result into the game dir.
 pub fn edit_list<T>(paths: &Paths, instance: &Instance, edit: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+    let _lock = shared_list_lock();
     let result = edit(&list_dir(paths, instance))?;
     if instance.shared_folders.contains(&SharedFolder::Servers) {
-        pull_shared(paths, &instance.game_dir(paths))?;
+        pull_shared_inner(paths, &instance.game_dir(paths))?;
     }
     Ok(result)
+}
+
+pub fn add_to_instance(paths: &Paths, instance: &Instance, server: &Server) -> Result<()> {
+    edit_list(paths, instance, |dir| {
+        add(dir, server)?;
+        if instance.shared_folders.contains(&SharedFolder::Servers) {
+            let mut root = read_root(dir)?;
+            if let Some(tag) = entries_mut(&mut root)?.last() {
+                record_rows(&instance.game_dir(paths), [tag.clone()])?;
+            }
+        }
+        Ok(())
+    })
+}
+
+pub fn update_in_instance(paths: &Paths, instance: &Instance, index: usize, server: &Server) -> Result<()> {
+    edit_list(paths, instance, |dir| {
+        let game = instance.game_dir(paths);
+        let owns_row = if instance.shared_folders.contains(&SharedFolder::Servers) {
+            let owned = provenance::owned(&game, SharedFolder::Servers)?;
+            let mut root = read_root(dir)?;
+            match entries_mut(&mut root)?.get(index) {
+                Some(tag) => owned.get(&address_key(tag)) == Some(&entry_fingerprint(tag)?),
+                None => false,
+            }
+        } else { false };
+        update(dir, index, server)?;
+        if owns_row {
+            let mut root = read_root(dir)?;
+            if let Some(tag) = entries_mut(&mut root)?.get(index) {
+                record_rows(&game, [tag.clone()])?;
+            }
+        }
+        Ok(())
+    })
 }
 
 /// Copies the shared file over the game dir's `servers.dat` (before a launch). Returns what the game
 /// dir holds afterwards (`None`: no file), to be given to [`push_shared`] when the game exits.
 pub fn pull_shared(paths: &Paths, game_dir: &Path) -> Result<Option<Vec<u8>>> {
+    let _lock = shared_list_lock();
+    pull_shared_inner(paths, game_dir)
+}
+
+fn pull_shared_inner(paths: &Paths, game_dir: &Path) -> Result<Option<Vec<u8>>> {
     let local = game_dir.join(SERVERS_FILE);
     let Some(shared) = read_bytes(&paths.shared_dir().join(SERVERS_FILE))? else {
         return read_bytes(&local);
@@ -250,6 +337,7 @@ pub fn pull_shared(paths: &Paths, game_dir: &Path) -> Result<Option<Vec<u8>>> {
 /// Stores the game dir's list in the shared file when the game changed it since [`pull_shared`]
 /// returned `snapshot`. If the shared file changed meanwhile too, the shared-only entries are appended.
 pub fn push_shared(paths: &Paths, game_dir: &Path, snapshot: Option<&[u8]>) -> Result<()> {
+    let _lock = shared_list_lock();
     let Some(local) = read_bytes(&game_dir.join(SERVERS_FILE))? else {
         return Ok(());
     };
@@ -257,20 +345,20 @@ pub fn push_shared(paths: &Paths, game_dir: &Path, snapshot: Option<&[u8]>) -> R
         return Ok(());
     }
     let shared_dir = paths.shared_dir();
-    match read_bytes(&shared_dir.join(SERVERS_FILE))? {
-        Some(current) if Some(current.as_slice()) != snapshot => {
-            let corrupt = |error: Error| Error::Other(format!("servers.dat: {error}"));
-            let mut root = nbt::parse(&local).map_err(corrupt)?.1;
-            let mut theirs = nbt::parse(&current).map_err(corrupt)?.1;
-            merge_missing(&mut root, &mut theirs)?;
-            write_root(&shared_dir, &root)
-        }
-        _ => {
-            std::fs::create_dir_all(&shared_dir).at(&shared_dir)?;
-            let target = shared_dir.join(SERVERS_FILE);
-            std::fs::write(&target, local).at(&target)
-        }
+    let current = read_bytes(&shared_dir.join(SERVERS_FILE))?;
+    let parse = |bytes: &[u8]| nbt::parse(bytes).map(|(_, root)| root)
+        .map_err(|error| Error::Other(format!("servers.dat: {error}")));
+    let mut root = parse(&local)?;
+    let mut baseline = snapshot.map(parse).transpose()?.unwrap_or_default();
+    let mut theirs = current.as_deref().map(parse).transpose()?.unwrap_or_default();
+    let known: HashSet<_> = entries_mut(&mut baseline)?.iter()
+        .chain(entries_mut(&mut theirs)?.iter()).map(address_key).collect();
+    let additions: Vec<_> = entries_mut(&mut root)?.iter().filter(|tag| !known.contains(&address_key(tag))).cloned().collect();
+    if current.as_deref() != snapshot {
+        merge_missing(&mut root, &mut theirs)?;
     }
+    record_rows(game_dir, additions)?;
+    write_root(&shared_dir, &root)
 }
 
 /// What a server answered to the status request.
@@ -569,6 +657,10 @@ mod tests {
         put(&game, "new.example");
         push_shared(&paths, &game, snapshot.as_deref()).unwrap();
         assert_eq!(addresses(&paths.shared_dir()), ["new.example"]);
+        put(&paths.shared_dir(), "other.example");
+        disable_shared_list(&paths, &game).unwrap();
+        assert_eq!(addresses(&game), ["new.example"]);
+        assert_eq!(addresses(&paths.shared_dir()), ["new.example", "other.example"]);
     }
 
     #[test]
