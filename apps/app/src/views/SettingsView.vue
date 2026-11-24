@@ -103,20 +103,20 @@ const s = computed(() => store.settings)
 const proxyTypes = [{ value: 'http', label: 'HTTP' }, { value: 'socks5', label: 'SOCKS5' }]
 const emptyProxyType = ref('http')
 const proxyType = computed({
-  get: () => s.value?.proxy.endpoint ? (s.value.proxy.endpoint.startsWith('socks5://') ? 'socks5' : 'http') : emptyProxyType.value,
+  get: () => s.value?.proxy.endpoint.match(/^(http|socks5):\/\//)?.[1] ?? emptyProxyType.value,
   set: (kind: string) => {
     if (!s.value || !proxyTypes.some((type) => type.value === kind)) return
     emptyProxyType.value = kind
-    if (s.value.proxy.endpoint) s.value.proxy.endpoint = `${kind}://${proxyAddress.value}`
+    const endpoint = s.value.proxy.endpoint.replace(/^(http|socks5):\/\//, '')
+    if (endpoint) s.value.proxy.endpoint = `${kind}://${endpoint}`
   },
 })
-const proxyAddress = computed({
-  get: () => s.value?.proxy.endpoint.replace(/^(http|socks5):\/\//, '') ?? '',
-  set: (value: string) => {
-    if (!s.value) return
-    s.value.proxy.endpoint = !value ? '' : value.includes('://') ? value : `${proxyType.value}://${value}`
-  },
-})
+function normalizeProxyUrl() {
+  const proxy = s.value?.proxy
+  if (proxy && proxy.endpoint && !proxy.endpoint.includes('://')) {
+    proxy.endpoint = `${proxyType.value}://${proxy.endpoint}`
+  }
+}
 const authSupported = ref(false)
 const authEndpoint = ref('')
 const proxyUsername = ref('')
@@ -352,7 +352,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
           </div>
           <label class="flex flex-col gap-1">
             <span class="font-medium">{{ t.settings.proxyEndpoint }}</span>
-            <input v-model.trim="proxyAddress" class="input font-mono" placeholder="127.0.0.1:7890" autocomplete="off" spellcheck="false" />
+            <input v-model.trim="s.proxy.endpoint" @blur="normalizeProxyUrl" class="input font-mono" :placeholder="`${proxyType}://127.0.0.1:7890`" autocomplete="off" spellcheck="false" />
           </label>
         </div>
         <p class="text-[12px] text-faint">{{ t.settings.proxyHint }}</p>

@@ -806,7 +806,7 @@ export const en = {
     },
     proxyEnable: 'Use a launcher proxy',
     proxyType: 'Proxy type',
-    proxyEndpoint: 'Host and port',
+    proxyEndpoint: 'Proxy URL',
     proxyHint: 'Enter the HTTP or SOCKS5 proxy host and port, or paste the full URL without credentials.',
     proxyAuthentication: 'Proxy authentication',
     proxyUsername: 'Username',
