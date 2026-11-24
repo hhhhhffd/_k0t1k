@@ -37,9 +37,11 @@ struct RuntimeName {
 #[derive(Default, Deserialize, Serialize)]
 struct RuntimeCache {
     active: Option<InstalledRelease>,
+    #[serde(default)]
+    checked_manifest: Option<String>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct InstalledRelease {
     id: uuid::Uuid,
     manifest_sha1: String,
@@ -79,12 +81,15 @@ impl ReleaseVersion {
         Some(Self { numbers, build })
     }
 
-    fn could_update(&self, old: &Self) -> bool {
+    fn could_update(&self, old: &Self, manifest_changed: bool) -> bool {
         self.numbers > old.numbers
             || self.numbers == old.numbers
                 && match (self.build, old.build) {
-                    (Some(new), Some(old)) => new >= old,
-                    _ => true,
+                    (Some(new), Some(old)) => new > old || new == old && manifest_changed,
+                    (Some(_), None) => true,
+                    // The index does not always expose the build. Do not redownload an existing
+                    // legacy runtime just to learn its manifest; look for future changes instead.
+                    _ => manifest_changed,
                 }
     }
 }
@@ -309,20 +314,25 @@ pub(super) async fn select_runtime(
                     .manifest_sha1
                     .eq_ignore_ascii_case(&entry.manifest.sha1)
             });
+            let manifest_changed = cache
+                .as_ref()
+                .and_then(|cache| cache.checked_manifest.as_ref())
+                .is_some_and(|seen| !seen.eq_ignore_ascii_case(&entry.manifest.sha1));
             let compatible_update =
                 advertised
                     .as_ref()
                     .zip(installed.as_ref())
                     .is_some_and(|(new, old)| {
-                        new.numbers[0] == old.numbers[0] && new.could_update(old)
+                        new.numbers[0] == old.numbers[0] && new.could_update(old, manifest_changed)
                     });
             if same_manifest || !compatible_update {
-                let checked = if working_release.is_some() {
-                    cache.as_ref()
-                } else {
-                    None
-                };
-                write_json_atomic(&cache_file, checked.unwrap_or(&RuntimeCache::default()))?;
+                write_json_atomic(
+                    &cache_file,
+                    &RuntimeCache {
+                        active: working_release.cloned(),
+                        checked_manifest: Some(entry.manifest.sha1.clone()),
+                    },
+                )?;
                 return Ok(None);
             }
         }
@@ -423,6 +433,7 @@ async fn install_release(
         cache_file,
         &RuntimeCache {
             active: Some(release),
+            checked_manifest: Some(entry.manifest.sha1.clone()),
         },
     )?;
     unpublished.0 = None;
@@ -621,11 +632,12 @@ mod tests {
     #[test]
     fn compares_legacy_patch_and_build_numbers() {
         let version = |value| ReleaseVersion::parse(value).unwrap();
-        assert!(version("8u472").could_update(&version("1.8.0_202-b08")));
+        assert!(version("8u472").could_update(&version("1.8.0_202-b08"), false));
         assert!(version("21.0.13.1+2-LTS") > version("21.0.13+11"));
-        assert!(version("25.0.5+11") > version("25.0.5+9"));
-        assert!(!version("25.0.5+6").could_update(&version("25.0.5+9")));
-        assert!(version("25.0.5").could_update(&version("25.0.5+9")));
+        assert!(version("25.0.5+11").could_update(&version("25.0.5+9"), false));
+        assert!(!version("25.0.5+6").could_update(&version("25.0.5+9"), true));
+        assert!(!version("25.0.5").could_update(&version("25.0.5+9"), false));
+        assert!(version("25.0.5").could_update(&version("25.0.5+9"), true));
         assert!(version("16.0.1.9.1") > version("16.0.1"));
         assert!(ReleaseVersion::parse("21-ea+14").is_none());
     }
