@@ -12,6 +12,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use k0t1k_core::i18n::tr;
 use k0t1k_core::tr_fmt;
@@ -165,9 +166,9 @@ pub fn quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }
 
-/// Fails while a game, a game or Java install, or any tracked task (imports, downloads, transfers) is active.
+/// Fails while an unrecoverable game, install, or tracked task is active.
 fn ensure_idle(state: &AppState) -> CommandResult<()> {
-    let busy = !state.running().is_empty()
+    let busy = state.running().values().any(|entry| !session_recoverable(entry.state, entry.restart_recoverable))
         || !state.game_installs().is_empty()
         || state.install_lock.try_lock().is_err()
         || events::active_tasks() > 0;
@@ -178,6 +179,47 @@ fn ensure_idle(state: &AppState) -> CommandResult<()> {
         )))
     } else {
         Ok(())
+    }
+}
+
+fn session_recoverable(state: events::RunState, marker_saved: bool) -> bool {
+    cfg!(windows) && state == events::RunState::Running && marker_saved
+}
+
+const UPDATE_INACTIVITY: Duration = Duration::from_secs(60);
+
+#[tauri::command]
+pub fn note_update_activity(state: State<'_, AppState>) {
+    *state.update_activity.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+}
+
+fn inactive_since(last_activity: Instant, now: Instant) -> bool {
+    now.saturating_duration_since(last_activity) >= UPDATE_INACTIVITY
+}
+
+/// Wait without blocking new work, then raise the barrier and recheck all conditions.
+async fn prepare_restart(state: &AppState, automatic: bool) -> CommandResult<()> {
+    loop {
+        if automatic {
+            let inactive = inactive_since(*state.update_activity.lock().unwrap_or_else(|p| p.into_inner()), Instant::now());
+            if !inactive || ensure_idle(state).is_err() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
+        } else {
+            ensure_idle(state)?;
+        }
+        QUITTING.store(true, Ordering::SeqCst);
+        let ready = ensure_idle(state);
+        let inactive = !automatic || inactive_since(*state.update_activity.lock().unwrap_or_else(|p| p.into_inner()), Instant::now());
+        if ready.is_ok() && inactive {
+            return Ok(());
+        }
+        QUITTING.store(false, Ordering::SeqCst);
+        if !automatic {
+            return ready;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
@@ -218,9 +260,9 @@ fn manual_recovery(exe: &Path, old: &Path, cause: &dyn std::fmt::Display) -> App
 }
 
 /// Installs the exact version from the update check (`version`), then restarts the launcher.
-/// Refused while a game runs or anything else is being downloaded or installed.
+/// Refused while an unrecoverable game or other work is active.
 #[tauri::command]
-pub async fn install_update(app: AppHandle, state: State<'_, AppState>, version: String) -> CommandResult<()> {
+pub async fn install_update(app: AppHandle, state: State<'_, AppState>, version: String, automatic: Option<bool>) -> CommandResult<()> {
     if let Some(reason) = install_blocked() {
         return Err(AppError::new(reason));
     }
@@ -228,7 +270,7 @@ pub async fn install_update(app: AppHandle, state: State<'_, AppState>, version:
     if INSTALLING.swap(true, Ordering::AcqRel) {
         return Err(AppError::new(tr("The update is already being installed", "Обновление уже устанавливается")));
     }
-    let result = install(&app, &state, &version).await;
+    let result = install(&app, &state, &version, automatic.unwrap_or(false)).await;
     // After success the process exits; after a failure another attempt may be made.
     QUITTING.store(false, Ordering::SeqCst);
     INSTALLING.store(false, Ordering::Release);
@@ -244,7 +286,7 @@ fn remove_new(new: &Path) {
     }
 }
 
-async fn install(app: &AppHandle, state: &AppState, version: &str) -> CommandResult<()> {
+async fn install(app: &AppHandle, state: &AppState, version: &str, automatic: bool) -> CommandResult<()> {
     let current_version = app.package_info().version.to_string();
     let client = update::http_client();
     let UpdateCheck::Available { release } = update::check(&current_version).await.map_err(|error| failure(&error))? else {
@@ -260,19 +302,18 @@ async fn install(app: &AppHandle, state: &AppState, version: &str) -> CommandRes
     #[cfg(target_os = "macos")]
     {
         let prepared = macos::prepare(app, &client, &release, &current_version).await?;
-        QUITTING.store(true, Ordering::SeqCst);
-        ensure_idle(state)?;
+        prepare_restart(state, automatic).await?;
         tokio::task::spawn_blocking(move || macos::replace_and_restart(prepared)).await??;
         let app = app.clone();
         tokio::task::spawn_blocking(move || crate::window::exit(&app)).await?;
         Ok(())
     }
     #[cfg(not(target_os = "macos"))]
-    { install_file(app, state, &client, &release, &current_version).await }
+    { install_file(app, state, &client, &release, &current_version, automatic).await }
 }
 
 #[cfg(not(target_os = "macos"))]
-async fn install_file(app: &AppHandle, state: &AppState, client: &reqwest::Client, release: &update::ReleaseInfo, current_version: &str) -> CommandResult<()> {
+async fn install_file(app: &AppHandle, state: &AppState, client: &reqwest::Client, release: &update::ReleaseInfo, current_version: &str, automatic: bool) -> CommandResult<()> {
     let exe = launcher_file().map_err(AppError::new)?;
     let (new, old) = (sibling(&exe, ".new"), sibling(&exe, ".old"));
     let title = tr("Launcher update", "Обновление лаунчера");
@@ -286,8 +327,7 @@ async fn install_file(app: &AppHandle, state: &AppState, client: &reqwest::Clien
     }
 
     // From here nothing new may start; the check after the flag sees everything that started before it.
-    QUITTING.store(true, Ordering::SeqCst);
-    let swapped = match ensure_idle(state) {
+    let swapped = match prepare_restart(state, automatic).await {
         Ok(()) => {
             let paths = (exe.clone(), new.clone(), old.clone());
             tokio::task::spawn_blocking(move || swap_files(&paths.0, &paths.1, &paths.2)).await?.map_err(|failure| {
@@ -322,6 +362,22 @@ async fn install_file(app: &AppHandle, state: &AppState, client: &reqwest::Clien
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_running_sessions_with_saved_markers_are_recoverable_on_windows() {
+        assert!(!session_recoverable(events::RunState::Preparing, true));
+        assert!(!session_recoverable(events::RunState::Stopping, true));
+        assert!(!session_recoverable(events::RunState::Stopped, true));
+        assert!(!session_recoverable(events::RunState::Running, false));
+        assert_eq!(session_recoverable(events::RunState::Running, true), cfg!(windows));
+    }
+
+    #[test]
+    fn automatic_restart_requires_a_full_minute_of_inactivity() {
+        let last = Instant::now();
+        assert!(!inactive_since(last, last + Duration::from_secs(59)));
+        assert!(inactive_since(last, last + Duration::from_secs(60)));
+    }
 
     #[test]
     fn swap_replaces_the_exe_and_keeps_the_old_one() {

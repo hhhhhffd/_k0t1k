@@ -127,6 +127,7 @@ pub fn restore(app: &AppHandle, state: &AppState) {
                     continue;
                 };
                 entry.state = RunState::Running;
+                entry.restart_recoverable = true;
                 entry.number
             };
             state.record_log(session, "launcher", tr(

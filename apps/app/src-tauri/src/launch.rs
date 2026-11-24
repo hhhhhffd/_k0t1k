@@ -323,11 +323,17 @@ async fn run_session(
     session.safe_cleanup = false;
     let direct_launch = settings.commands.wrapper.trim().is_empty();
     #[cfg(windows)]
-    if direct_launch && let Some(identity) = handle.identity()
-        && let Err(error) = crate::launcher_recovery::write(&dir, &id, identity)
-    {
-        log.line("launcher", &tr_fmt!("Cannot save the game for launcher restart: {error}", "Не удалось сохранить сессию для перезапуска лаунчера: {error}"));
-    }
+    let restart_recoverable = if direct_launch && let Some(identity) = handle.identity() {
+        match crate::launcher_recovery::write(&dir, &id, identity) {
+            Ok(()) => true,
+            Err(error) => {
+                log.line("launcher", &tr_fmt!("Cannot save the game for launcher restart: {error}", "Не удалось сохранить сессию для перезапуска лаунчера: {error}"));
+                false
+            }
+        }
+    } else { false };
+    #[cfg(not(windows))]
+    let restart_recoverable = false;
     let started_at = Utc::now();
     let spawned_at = SystemTime::now();
     let killed_at_spawn = {
@@ -335,6 +341,7 @@ async fn run_session(
         match running.get_mut(&session_id) {
             Some(entry) => {
                 entry.handle = Some(handle.clone());
+                entry.restart_recoverable = restart_recoverable;
                 if entry.kill_requested() {
                     handle.kill();
                 } else {

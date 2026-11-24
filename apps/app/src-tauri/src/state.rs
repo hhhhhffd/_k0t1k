@@ -40,6 +40,8 @@ pub struct RunEntry {
     /// 1 for the first launch of the instance in this app run, 2 for the next, ...
     pub number: u32,
     pub state: RunState,
+    /// The direct game process has a persisted record suitable for restart recovery.
+    pub restart_recoverable: bool,
     pub handle: Option<GameHandle>,
     /// Becomes `true` when a kill is requested; preparation waits on it to abort promptly.
     pub cancel: watch::Sender<bool>,
@@ -130,6 +132,7 @@ pub struct AppState {
     /// Held while game files and Java are installed: concurrent installs would write the same
     /// files, and a launch must wait for a background install of its own game instead of racing it.
     pub install_lock: Arc<tokio::sync::Mutex<()>>,
+    pub update_activity: Arc<Mutex<std::time::Instant>>,
     /// The pending Microsoft sign-in, if any (one at a time).
     pub microsoft_login: Arc<Mutex<Option<MicrosoftLogin>>>,
     /// The last zip made by "compress folder pack", kept here so its bytes never travel to the UI.
@@ -191,6 +194,7 @@ impl AppState {
             log_seq: Arc::default(),
             window_released: Arc::default(),
             install_lock: Arc::default(),
+            update_activity: Arc::new(Mutex::new(std::time::Instant::now())),
             microsoft_login: Arc::default(),
             compressed_pack: Arc::default(),
             next_pack_token: Arc::new(AtomicU64::new(1)),
@@ -289,6 +293,7 @@ impl AppState {
                 name: name.to_owned(),
                 number,
                 state: RunState::Preparing,
+                restart_recoverable: false,
                 handle: None,
                 cancel,
             },

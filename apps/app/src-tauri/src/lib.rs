@@ -235,6 +235,7 @@ pub fn run() {
             plugins::mod_compat_files,
             update::check_for_update,
             update::install_update,
+            update::note_update_activity,
         ])
         .build(tauri::generate_context!())
         .expect("failed to build the _k0t1k application")
