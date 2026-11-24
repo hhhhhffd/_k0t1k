@@ -676,6 +676,10 @@ export const ru: Dictionary = {
     titles: { mod: 'Скачать моды', resourcePack: 'Скачать ресурспаки', shaderPack: 'Скачать шейдеры', dataPack: 'Скачать датапаки' },
   },
   browse: {
+    projectTabs: { description: 'Описание', gallery: 'Галерея', download: 'Скачать' },
+    emptyGallery: 'Скриншотов пока нет.',
+    imageError: 'Не удалось загрузить изображение.',
+    viewImage: 'Посмотреть скриншот',
     searchPlaceholder: 'Искать на платформе…',
     gameVersion: 'Версия игры',
     anyVersion: 'Любая версия',

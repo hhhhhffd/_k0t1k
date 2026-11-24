@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowUpRight, Download, ExternalLink, ShieldAlert, TriangleAlert, X } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { getProject, getProjectVersions, installDatapack, installVersion, listWorlds } from '../api/commands'
 import type { LocalResourceKind, Project, ProjectVersion, SearchHit, VersionFile, VersionFilter } from '../api/types'
 import { t } from '../i18n'
@@ -11,6 +11,7 @@ import { useTasksStore } from '../stores/tasks'
 import { openExternal } from '../utils/external'
 import { formatBytes, formatCount, formatDate, LOADER_LABELS, loaderOf, minecraftVersionOf } from '../utils/format'
 import ProjectIcon from './ProjectIcon.vue'
+import ProjectMarkdown from './ProjectMarkdown.vue'
 import SelectMenu from './SelectMenu.vue'
 import ToggleSwitch from './ToggleSwitch.vue'
 
@@ -30,6 +31,16 @@ const project = ref<Project | null>(null)
 const projectLoading = ref(true)
 const projectError = ref(false)
 const unresolved = ref<string[]>([])
+const tab = ref<'description' | 'gallery' | 'download'>('description')
+const dialog = ref<HTMLElement | null>(null)
+const selectedImage = ref<string | null>(null)
+const failedImages = ref(new Set<string>())
+let previousFocus: HTMLElement | null = null
+
+function imageFailed(url: string) {
+  failedImages.value = new Set(failedImages.value).add(url)
+}
+
 
 function safeHttps(url: string | null | undefined): string | null {
   if (!url) return null
@@ -108,7 +119,9 @@ async function loadVersions() {
 
 onMounted(() => {
   // capture, so Escape closes only the drawer and not the dialog it was opened from
+  previousFocus = document.activeElement as HTMLElement | null
   window.addEventListener('keydown', onKey, true)
+  void nextTick(() => dialog.value?.focus())
   void loadVersions()
   void loadProject()
 })
@@ -123,11 +136,26 @@ async function loadWorlds() {
 }
 onMounted(loadWorlds)
 watch(target, loadWorlds)
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey, true)
+  previousFocus?.focus()
+})
 function onKey(e: KeyboardEvent) {
-  if (e.key !== 'Escape') return
-  e.stopPropagation()
-  emit('close')
+  if (e.key === 'Escape') {
+    // Let an open select menu handle Escape before closing the project window.
+    if ((e.target as HTMLElement | null)?.getAttribute('aria-expanded') === 'true') return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    if (selectedImage.value) selectedImage.value = null
+    else emit('close')
+  } else if (e.key === 'Tab' && dialog.value) {
+    const controls = [...dialog.value.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])')].filter((el) => el.getClientRects().length)
+    if (!controls.length) { e.preventDefault(); return }
+    const first = controls[0]!
+    const last = controls[controls.length - 1]!
+    if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog.value)) { e.preventDefault(); last.focus() }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
+  }
 }
 
 async function install(v: ProjectVersion) {
@@ -159,8 +187,8 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
 
 <template>
   <Teleport to="body">
-    <div class="anim-fade fixed inset-0 z-[55] bg-black/50" @mousedown="emit('close')" />
-    <aside class="anim-slide fixed top-0 right-0 bottom-0 z-[55] flex w-[clamp(480px,34vw,820px)] max-w-full flex-col border-l border-line bg-surface shadow-[var(--shadow-pop)]" role="dialog" :aria-label="hit.title">
+    <div class="anim-fade fixed inset-0 z-[55] flex items-center justify-center bg-black/50 p-3 sm:p-8" @mousedown.self="emit('close')">
+    <aside ref="dialog" class="card anim-pop flex h-[min(82vh,850px)] w-[min(1100px,90vw)] max-h-full max-w-full flex-col overflow-hidden bg-surface shadow-[var(--shadow-pop)]" role="dialog" aria-modal="true" :aria-label="hit.title" tabindex="-1">
       <header class="flex items-start gap-3 border-b border-line p-4">
         <ProjectIcon :hit="hit" :size="56" />
         <div class="min-w-0 flex-1">
@@ -174,41 +202,51 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
         <button class="btn btn-ghost btn-icon" :aria-label="t.common.close" @click="emit('close')"><X :size="16" /></button>
       </header>
 
-      <div class="flex flex-col gap-3 border-b border-line p-4">
-        <p class="text-muted">{{ hit.description }}</p>
-        <div class="flex flex-col gap-1">
-          <span class="label">{{ t.browse.target }}</span>
-          <SelectMenu v-model="target" :options="targetOptions" :disabled="!store.instances.length" :aria-label="t.browse.target" />
-          <span v-if="!store.instances.length" class="text-warn">{{ t.browse.noInstance }}</span>
-        </div>
-        <div v-if="isDatapack" class="flex flex-col gap-1">
-          <span class="label">{{ t.browse.targetWorld }}</span>
-          <SelectMenu v-model="targetWorld" :options="worldOptions" :disabled="!worldOptions.length" :aria-label="t.browse.targetWorld" />
-          <span v-if="!worldOptions.length" class="text-warn">{{ t.browse.noWorlds }}</span>
-        </div>
-      </div>
-
-      <div class="min-h-0 flex-1 overflow-y-auto p-4">
-        <section class="mb-5">
+      <nav class="flex shrink-0 gap-1 border-b border-line px-4" :aria-label="hit.title">
+        <button v-for="item in (['description', 'gallery', 'download'] as const)" :key="item" class="border-b-2 px-3 py-3 font-medium" :class="tab === item ? 'border-accent text-accent' : 'border-transparent text-muted'" :aria-current="tab === item ? 'page' : undefined" @click="tab = item">{{ t.browse.projectTabs[item] }}</button>
+      </nav>
+      <div class="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+        <template v-if="tab !== 'download'">
           <p v-if="projectLoading" class="text-faint" role="status">{{ t.common.loading }}</p>
           <div v-else-if="projectError" class="flex items-center gap-2 text-warn" role="alert">
             <span>{{ t.browse.projectError }}</span>
             <button class="btn h-7" @click="loadProject">{{ t.browse.retry }}</button>
           </div>
-          <template v-else-if="project">
-            <details v-if="description && description !== hit.description" class="mb-3">
-              <summary class="cursor-pointer font-medium">{{ t.browse.description }}</summary>
-              <p class="mt-2 whitespace-pre-wrap break-words text-muted">{{ description }}</p>
-            </details>
-            <button v-if="website" class="btn" @click="tasks.guard(() => openExternal(website!))"><ExternalLink :size="14" />{{ t.browse.openProject }}</button>
-            <div v-if="gallery.length" class="mt-3">
-              <h4 class="section-title mb-2">{{ t.browse.screenshots }}</h4>
-              <div class="flex gap-2 overflow-x-auto">
-                <img v-for="url in gallery" :key="url" :src="url" :alt="t.browse.screenshots" loading="lazy" referrerpolicy="no-referrer" class="max-h-48 max-w-full rounded-md object-contain" />
-              </div>
-            </div>
+          <template v-else-if="tab === 'description'">
+            <ProjectMarkdown v-if="description && project?.platform !== 'curseForge'" :source="description" />
+            <p v-else class="whitespace-pre-wrap break-words text-muted">{{ description || hit.description }}</p>
+            <button v-if="website" class="btn mt-4" @click="tasks.guard(() => openExternal(website!))"><ExternalLink :size="14" />{{ t.browse.openProject }}</button>
           </template>
-        </section>
+          <template v-else>
+            <p v-if="!gallery.length" class="text-faint">{{ t.browse.emptyGallery }}</p>
+            <template v-else>
+              <div v-if="selectedImage" class="mb-4 flex flex-col items-center gap-2 rounded-md bg-raised p-2">
+                <img v-if="!failedImages.has(selectedImage)" :src="selectedImage" :alt="t.browse.screenshots" referrerpolicy="no-referrer" class="max-h-[45vh] max-w-full object-contain" @error="imageFailed(selectedImage!)" />
+                <p v-else class="text-warn" role="alert">{{ t.browse.imageError }}</p>
+                <button class="btn" @click="selectedImage = null">{{ t.common.close }}</button>
+              </div>
+              <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                <button v-for="url in gallery" :key="url" class="card overflow-hidden bg-raised" :aria-label="t.browse.viewImage" @click="selectedImage = url">
+                  <img v-if="!failedImages.has(url)" :src="url" :alt="t.browse.screenshots" loading="lazy" referrerpolicy="no-referrer" class="aspect-video w-full object-cover" @error="imageFailed(url)" />
+                  <span v-else class="flex aspect-video items-center justify-center p-2 text-warn">{{ t.browse.imageError }}</span>
+                </button>
+              </div>
+            </template>
+          </template>
+        </template>
+        <template v-else>
+          <div class="mb-4 flex flex-wrap gap-3">
+            <div class="flex min-w-48 flex-1 flex-col gap-1">
+              <span class="label">{{ t.browse.target }}</span>
+              <SelectMenu v-model="target" :options="targetOptions" :disabled="!store.instances.length" :aria-label="t.browse.target" />
+              <span v-if="!store.instances.length" class="text-warn">{{ t.browse.noInstance }}</span>
+            </div>
+            <div v-if="isDatapack" class="flex min-w-48 flex-1 flex-col gap-1">
+              <span class="label">{{ t.browse.targetWorld }}</span>
+              <SelectMenu v-model="targetWorld" :options="worldOptions" :disabled="!worldOptions.length" :aria-label="t.browse.targetWorld" />
+              <span v-if="!worldOptions.length" class="text-warn">{{ t.browse.noWorlds }}</span>
+            </div>
+          </div>
         <div v-if="unresolved.length" class="mb-4 rounded-md bg-warn/10 p-3 text-warn" role="alert">
           <p>{{ t.browse.unresolved }}</p>
           <ul class="list-inside list-disc break-words"><li v-for="name in unresolved" :key="name">{{ name }}</li></ul>
@@ -262,8 +300,10 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
             </p>
           </li>
         </ul>
+        </template>
       </div>
       <footer class="border-t border-line p-3 text-[12px] text-faint"><ArrowUpRight :size="12" class="inline" /> {{ hit.slug }}</footer>
     </aside>
+    </div>
   </Teleport>
 </template>
