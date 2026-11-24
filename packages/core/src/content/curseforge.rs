@@ -122,6 +122,13 @@ impl Client {
         Ok(data.data.into())
     }
 
+    pub async fn project_with_description(&self, id: &str) -> Result<Project> {
+        let mut project = self.project(id).await?;
+        let description: Data<String> = send_json(self.get(&format!("/mods/{}/description", parse_id(id)?))).await?;
+        project.body = Some(description.data);
+        Ok(project)
+    }
+
     pub async fn projects(&self, ids: &[String]) -> Result<Vec<Project>> {
         if ids.is_empty() {
             return Ok(Vec::new());
@@ -328,6 +335,8 @@ struct RawMod {
     #[serde(default)]
     authors: Vec<RawAuthor>,
     logo: Option<RawLogo>,
+    #[serde(default)]
+    screenshots: Vec<RawLogo>,
     links: Option<RawLinks>,
 }
 
@@ -374,6 +383,7 @@ impl From<RawMod> for Project {
             title: raw.name,
             description: raw.summary,
             body: None,
+            gallery: raw.screenshots.into_iter().map(|image| image.url).collect(),
             icon_url: raw.logo.map(|logo| logo.url),
             kind: raw
                 .class_id
@@ -511,6 +521,16 @@ mod tests {
         ]));
         assert_eq!(versions, ["1.21.4", "1.21.3"]);
         assert_eq!(loaders, [Loader::Fabric, Loader::NeoForge]);
+    }
+
+    #[test]
+    fn project_includes_screenshots() {
+        let raw: RawMod = serde_json::from_str(
+            r#"{"id":9,"name":"Example","slug":"example","classId":6,"logo":null,"links":null,
+            "screenshots":[{"thumbnailUrl":"https://example.com/thumb.png","url":"https://example.com/full.png"}]}"#,
+        ).unwrap();
+        let project: Project = raw.into();
+        assert_eq!(project.gallery, ["https://example.com/full.png"]);
     }
 
     #[test]

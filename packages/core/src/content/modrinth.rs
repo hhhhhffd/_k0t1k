@@ -281,6 +281,8 @@ struct RawProject {
     title: String,
     description: String,
     body: Option<String>,
+    #[serde(default)]
+    gallery: Vec<RawGalleryImage>,
     icon_url: Option<String>,
     project_type: String,
     client_side: String,
@@ -289,6 +291,11 @@ struct RawProject {
     issues_url: Option<String>,
     source_url: Option<String>,
     wiki_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawGalleryImage {
+    url: String,
 }
 
 impl From<RawProject> for Project {
@@ -319,6 +326,7 @@ impl From<RawProject> for Project {
             title: raw.title,
             description: raw.description,
             body: raw.body,
+            gallery: raw.gallery.into_iter().map(|image| image.url).collect(),
             icon_url: raw.icon_url,
             kind,
             side,
@@ -494,6 +502,19 @@ mod tests {
     fn pre_release_versions_are_renamed() {
         assert_eq!(game_version_id("1.21 Pre-Release 1"), "1.21-pre1");
         assert_eq!(game_version_id("1.21.4"), "1.21.4");
+    }
+
+    #[test]
+    fn project_includes_gallery_and_body() {
+        let raw: RawProject = serde_json::from_str(
+            r#"{"id":"abc","slug":"example","title":"Example","description":"Summary",
+            "body":"Full description","icon_url":null,"project_type":"mod","client_side":"required",
+            "server_side":"optional","categories":[],"issues_url":null,"source_url":null,"wiki_url":null,
+            "gallery":[{"url":"https://example.com/screenshot.png"}]}"#,
+        ).unwrap();
+        let project: Project = raw.into();
+        assert_eq!(project.body.as_deref(), Some("Full description"));
+        assert_eq!(project.gallery, ["https://example.com/screenshot.png"]);
     }
 
     #[test]

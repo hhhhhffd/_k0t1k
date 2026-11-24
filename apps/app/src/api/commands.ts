@@ -222,6 +222,7 @@ import type {
   Platform,
   LoginStage,
   ProgressEvent,
+  Project,
   ProjectVersion,
   RelocationReport,
   RunSession,
@@ -388,6 +389,8 @@ export const selectAccount = (accountId: string) => call<void>('select_account',
 
 // ---- content ----
 export const searchContent = (query: SearchQuery) => call<SearchPage>('search_content', { query })
+export const getProject = (platform: Platform, projectId: string) =>
+  call<Project>('get_project', { platform, projectId })
 export const getProjectVersions = (platform: Platform, projectId: string, filter: VersionFilter) =>
   call<ProjectVersion[]>('get_project_versions', { platform, projectId, filter })
 export const installVersion = (

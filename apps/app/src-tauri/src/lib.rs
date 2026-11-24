@@ -143,6 +143,7 @@ pub fn run() {
             accounts::import_account,
             settings::select_account,
             content::search_content,
+            content::get_project,
             content::get_project_versions,
             content::install_version,
             content::install_missing_mod_dependencies,

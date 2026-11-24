@@ -331,6 +331,25 @@ export interface SearchHit {
   categories: string[]
 }
 
+export interface Project {
+  platform: Platform
+  id: string
+  slug: string
+  title: string
+  description: string
+  body: string | null
+  gallery: string[]
+  iconUrl: string | null
+  kind: ResourceKind | null
+  side: 'client' | 'server' | 'both' | null
+  authors: string[]
+  categories: string[]
+  websiteUrl: string | null
+  issuesUrl: string | null
+  sourceUrl: string | null
+  wikiUrl: string | null
+}
+
 export interface SearchPage {
   hits: SearchHit[]
   offset: number

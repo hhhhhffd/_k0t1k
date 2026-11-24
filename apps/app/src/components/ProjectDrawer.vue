@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { ArrowUpRight, Download, ExternalLink, ShieldAlert, TriangleAlert, X } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { getProjectVersions, installDatapack, installVersion, listWorlds } from '../api/commands'
-import type { LocalResourceKind, ProjectVersion, SearchHit, VersionFilter } from '../api/types'
+import { getProject, getProjectVersions, installDatapack, installVersion, listWorlds } from '../api/commands'
+import type { LocalResourceKind, Project, ProjectVersion, SearchHit, VersionFile, VersionFilter } from '../api/types'
 import { t } from '../i18n'
 import { useInstancesStore } from '../stores/instances'
 import { usePacksStore } from '../stores/packs'
@@ -26,6 +26,39 @@ const loading = ref(true)
 const target = ref(props.instanceId || store.instances[0]?.id || '')
 const busy = ref<string | null>(null)
 const installedIds = ref(new Set<string>())
+const project = ref<Project | null>(null)
+const projectLoading = ref(true)
+const projectError = ref(false)
+const unresolved = ref<string[]>([])
+
+function safeHttps(url: string | null | undefined): string | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' && !parsed.username && !parsed.password ? parsed.href : null
+  } catch {
+    return null
+  }
+}
+
+const website = computed(() => safeHttps(project.value?.websiteUrl))
+const gallery = computed(() => (project.value?.gallery ?? []).map(safeHttps).filter((url): url is string => url !== null))
+
+function selectedFile(version: ProjectVersion): VersionFile | undefined {
+  return version.files.find((file) => file.primary) ?? version.files[version.files.length - 1]
+}
+
+async function loadProject() {
+  projectLoading.value = true
+  projectError.value = false
+  try {
+    project.value = await getProject(props.hit.platform, props.hit.projectId)
+  } catch {
+    projectError.value = true
+  } finally {
+    projectLoading.value = false
+  }
+}
 
 // A data pack lives in one world of the target instance, so that world is chosen too.
 const isDatapack = computed(() => props.kind === 'dataPack')
@@ -65,6 +98,7 @@ onMounted(() => {
   // capture, so Escape closes only the drawer and not the dialog it was opened from
   window.addEventListener('keydown', onKey, true)
   void loadVersions()
+  void loadProject()
 })
 // the modpack filter is fixed for the drawer's lifetime, so only the target and the toggle matter
 watch([target, showAll], () => void loadVersions())
@@ -91,6 +125,7 @@ async function install(v: ProjectVersion) {
     kind === 'dataPack' ? installDatapack(target.value, targetWorld.value, v) : installVersion(target.value, v, kind),
   )
   if (report) {
+    unresolved.value = report.unresolvedDependencies
     tasks.showBlocked(report.blocked, target.value)
     const installed = report.installed.find((i) => !i.isDependency)
     if (installed) {
@@ -140,6 +175,28 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
       </div>
 
       <div class="min-h-0 flex-1 overflow-y-auto p-4">
+        <section class="mb-5">
+          <h3 class="section-title mb-2">{{ t.browse.description }}</h3>
+          <p v-if="projectLoading" class="text-faint">{{ t.common.loading }}</p>
+          <div v-else-if="projectError" class="flex items-center gap-2 text-warn" role="alert">
+            <span>{{ t.browse.projectError }}</span>
+            <button class="btn h-7" @click="loadProject">{{ t.browse.retry }}</button>
+          </div>
+          <template v-else-if="project">
+            <p class="whitespace-pre-wrap break-words text-muted">{{ project.body || project.description }}</p>
+            <button v-if="website" class="btn mt-3" @click="tasks.guard(() => openExternal(website!))"><ExternalLink :size="14" />{{ t.browse.openProject }}</button>
+            <div v-if="gallery.length" class="mt-4">
+              <h4 class="section-title mb-2">{{ t.browse.screenshots }}</h4>
+              <div class="flex gap-2 overflow-x-auto">
+                <img v-for="url in gallery" :key="url" :src="url" :alt="t.browse.screenshots" loading="lazy" referrerpolicy="no-referrer" class="max-h-48 max-w-full rounded-md object-contain" />
+              </div>
+            </div>
+          </template>
+        </section>
+        <div v-if="unresolved.length" class="mb-4 rounded-md bg-warn/10 p-3 text-warn" role="alert">
+          <p>{{ t.browse.unresolved }}</p>
+          <ul class="list-inside list-disc break-words"><li v-for="name in unresolved" :key="name">{{ name }}</li></ul>
+        </div>
         <div class="mb-2 flex items-center gap-3">
           <h3 class="section-title mr-auto">{{ t.browse.versions }}</h3>
           <label v-if="requirement.gameVersion || requirement.loader" class="flex items-center gap-2 text-muted">
@@ -167,23 +224,23 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
             </div>
             <div class="mt-2 flex items-center gap-2">
               <span class="min-w-0 flex-1 truncate text-[12px] text-faint">
-                {{ v.files[0]?.filename }} · {{ formatBytes(v.files[0]?.size ?? 0) }} · {{ formatDate(v.published) }}
+                {{ selectedFile(v)?.filename }} · {{ formatBytes(selectedFile(v)?.size ?? 0) }} · {{ formatDate(v.published) }}
               </span>
-              <template v-if="v.files.some((f) => f.url === null)">
-                <button class="btn h-7" @click="tasks.guard(() => openExternal(v.files.find((f) => f.url === null)?.downloadPage ?? ''))">
+              <template v-if="selectedFile(v)?.url === null">
+                <button v-if="safeHttps(selectedFile(v)?.downloadPage)" class="btn h-7" @click="tasks.guard(() => openExternal(safeHttps(selectedFile(v)?.downloadPage)!))">
                   <ExternalLink :size="14" />{{ t.browse.blockedLink }}
                 </button>
               </template>
               <button
                 v-else
                 class="btn btn-primary h-7"
-                :disabled="busy !== null || !target || (isDatapack && !targetWorld)"
+                :disabled="!selectedFile(v) || busy !== null || !target || (isDatapack && !targetWorld)"
                 @click="install(v)"
               >
                 <Download :size="14" />{{ installedIds.has(v.id) ? t.browse.installed : t.browse.install }}
               </button>
             </div>
-            <p v-if="v.files.some((f) => f.url === null)" class="mt-2 flex items-start gap-1.5 rounded-md bg-warn/10 p-2 text-[12px] text-warn">
+            <p v-if="selectedFile(v)?.url === null" class="mt-2 flex items-start gap-1.5 rounded-md bg-warn/10 p-2 text-[12px] text-warn">
               <ShieldAlert :size="14" class="mt-px shrink-0" />
               <span>{{ t.browse.blocked }}. {{ t.browse.blockedHint }}</span>
             </p>

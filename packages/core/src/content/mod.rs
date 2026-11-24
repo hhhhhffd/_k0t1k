@@ -227,8 +227,9 @@ pub struct Project {
     pub slug: String,
     pub title: String,
     pub description: String,
-    /// Long description (markdown on Modrinth); `None` on CurseForge, where it is a separate HTML call.
+    /// Long description: Markdown on Modrinth, HTML on CurseForge.
     pub body: Option<String>,
+    pub gallery: Vec<String>,
     pub icon_url: Option<String>,
     pub kind: Option<ResourceKind>,
     pub side: Option<Side>,
