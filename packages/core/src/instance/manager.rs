@@ -238,6 +238,7 @@ impl InstanceManager {
                 is_top_level
                     && top_level.is_some_and(|name| {
                         excluded.contains(&name.as_str()) || linked.contains(&name.as_str())
+                            || (source.shared_folders.contains(&SharedFolder::Servers) && name == "servers.dat")
                     })
             })?;
 
@@ -631,6 +632,25 @@ mod tests {
             assert_eq!(second.shared_folders, BTreeSet::from([SharedFolder::Screenshots]));
             assert!(is_link(&second.game_dir(paths).join("screenshots")));
             assert!(!second.game_dir(paths).join("resourcepacks").exists());
+        }
+
+        #[test]
+        fn copying_shared_servers_never_imports_stale_cache() {
+            use crate::instance::servers::{self, ResourcePackPolicy, Server};
+            let (_dir, manager) = manager();
+            let paths = manager.paths();
+            let source = manager.create(new_instance("Source")).unwrap();
+            let game = source.game_dir(paths);
+            let row = |name: &str| Server { name: name.into(), address: name.into(), resource_pack: ResourcePackPolicy::Prompt };
+            servers::add(&game, &row("stale")).unwrap();
+            manager.set_shared_folders("Source", BTreeSet::from([SharedFolder::Servers])).unwrap();
+            servers::remove(&paths.shared_dir(), 0).unwrap();
+            servers::add(&paths.shared_dir(), &row("current")).unwrap();
+            let copy = manager.copy("Source", "Copy", &CopyOptions::default()).unwrap();
+            assert_eq!(servers::list(&paths.shared_dir()).unwrap(), [row("current")]);
+            assert_eq!(servers::list(&copy.game_dir(paths)).unwrap(), [row("current")]);
+            manager.set_shared_folders("Copy", BTreeSet::new()).unwrap();
+            assert!(servers::list(&copy.game_dir(paths)).unwrap().is_empty());
         }
 
         #[test]

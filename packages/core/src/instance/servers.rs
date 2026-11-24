@@ -202,7 +202,10 @@ fn entry_fingerprint(tag: &Tag) -> Result<String> {
 }
 
 fn record_rows(game_dir: &Path, rows: impl IntoIterator<Item = Tag>) -> Result<()> {
-    let owned = rows.into_iter().map(|tag| Ok((address_key(&tag), entry_fingerprint(&tag)?))).collect::<Result<_>>()?;
+    let owned = rows.into_iter().map(|tag| {
+        let digest = entry_fingerprint(&tag)?;
+        Ok((digest.clone(), digest))
+    }).collect::<Result<_>>()?;
     provenance::record(game_dir, SharedFolder::Servers, owned)
 }
 
@@ -234,9 +237,17 @@ pub fn enable_shared_list(paths: &Paths, game_dir: &Path) -> Result<()> {
     let shared_dir = paths.shared_dir();
     let mut shared = read_root(&shared_dir)?;
     let mut local = read_root(game_dir)?;
-    let count = entries_mut(&mut shared)?.len();
-    merge_missing(&mut shared, &mut local)?;
-    record_rows(game_dir, entries_mut(&mut shared)?[count..].iter().cloned())?;
+    let known: HashSet<_> = entries_mut(&mut shared)?.iter().map(entry_fingerprint).collect::<Result<_>>()?;
+    let additions: Vec<_> = std::mem::take(entries_mut(&mut local)?).into_iter()
+        .map(|tag| Ok((entry_fingerprint(&tag)?, tag)))
+        .collect::<Result<Vec<_>>>()?.into_iter()
+        .filter(|(digest, _)| !known.contains(digest)).collect();
+    let mut counts = std::collections::HashMap::new();
+    for (digest, _) in &additions {
+        *counts.entry(digest).or_insert(0) += 1;
+    }
+    record_rows(game_dir, additions.iter().filter(|(digest, _)| counts[digest] == 1).map(|(_, tag)| tag.clone()))?;
+    entries_mut(&mut shared)?.extend(additions.into_iter().map(|(_, tag)| tag));
     write_root(&shared_dir, &shared)?;
     write_root(game_dir, &shared)
 }
@@ -244,11 +255,21 @@ pub fn enable_shared_list(paths: &Paths, game_dir: &Path) -> Result<()> {
 pub(super) fn disable_shared_list(paths: &Paths, game_dir: &Path) -> Result<()> {
     let _lock = shared_list_lock();
     let owned = provenance::owned(game_dir, SharedFolder::Servers)?;
-    let mut shared = read_root(&paths.shared_dir())?;
+    let Some(bytes) = read_bytes(&paths.shared_dir().join(SERVERS_FILE))? else {
+        return Ok(());
+    };
+    let mut shared = nbt::parse(&bytes).map(|(_, root)| root)
+        .map_err(|error| Error::Other(format!("servers.dat: {error}")))?;
+    let rows = entries_mut(&mut shared)?;
+    let fingerprints: Vec<_> = rows.iter().map(entry_fingerprint).collect::<Result<_>>()?;
+    let mut counts = std::collections::HashMap::new();
+    for digest in &fingerprints {
+        *counts.entry(digest).or_insert(0) += 1;
+    }
     let mut local = Compound::default();
     let restored = entries_mut(&mut local)?;
-    for tag in entries_mut(&mut shared)?.iter() {
-        if let Some(digest) = owned.get(&address_key(tag)) && *digest == entry_fingerprint(tag)? {
+    for (tag, digest) in rows.iter().zip(&fingerprints) {
+        if counts[digest] == 1 && (owned.get(digest) == Some(digest) || owned.get(&address_key(tag)) == Some(digest)) {
             restored.push(tag.clone());
         }
     }
@@ -287,8 +308,13 @@ pub fn add_to_instance(paths: &Paths, instance: &Instance, server: &Server) -> R
         add(dir, server)?;
         if instance.shared_folders.contains(&SharedFolder::Servers) {
             let mut root = read_root(dir)?;
-            if let Some(tag) = entries_mut(&mut root)?.last() {
-                record_rows(&instance.game_dir(paths), [tag.clone()])?;
+            let rows = entries_mut(&mut root)?;
+            if let Some(tag) = rows.last() {
+                let digest = entry_fingerprint(tag)?;
+                let fingerprints = rows.iter().map(entry_fingerprint).collect::<Result<Vec<_>>>()?;
+                if fingerprints.iter().filter(|other| **other == digest).count() == 1 {
+                    record_rows(&instance.game_dir(paths), [tag.clone()])?;
+                }
             }
         }
         Ok(())
@@ -301,16 +327,24 @@ pub fn update_in_instance(paths: &Paths, instance: &Instance, index: usize, serv
         let owns_row = if instance.shared_folders.contains(&SharedFolder::Servers) {
             let owned = provenance::owned(&game, SharedFolder::Servers)?;
             let mut root = read_root(dir)?;
-            match entries_mut(&mut root)?.get(index) {
-                Some(tag) => owned.get(&address_key(tag)) == Some(&entry_fingerprint(tag)?),
-                None => false,
-            }
+            let rows = entries_mut(&mut root)?;
+            if let Some(tag) = rows.get(index) {
+                let digest = entry_fingerprint(tag)?;
+                let matches = rows.iter().map(entry_fingerprint).collect::<Result<Vec<_>>>()?;
+                matches.iter().filter(|other| **other == digest).count() == 1
+                    && (owned.get(&digest) == Some(&digest) || owned.get(&address_key(tag)) == Some(&digest))
+            } else { false }
         } else { false };
         update(dir, index, server)?;
         if owns_row {
             let mut root = read_root(dir)?;
-            if let Some(tag) = entries_mut(&mut root)?.get(index) {
-                record_rows(&game, [tag.clone()])?;
+            let rows = entries_mut(&mut root)?;
+            if let Some(tag) = rows.get(index) {
+                let digest = entry_fingerprint(tag)?;
+                let fingerprints = rows.iter().map(entry_fingerprint).collect::<Result<Vec<_>>>()?;
+                if fingerprints.iter().filter(|other| **other == digest).count() == 1 {
+                    record_rows(&game, [tag.clone()])?;
+                }
             }
         }
         Ok(())
@@ -354,6 +388,10 @@ pub fn push_shared(paths: &Paths, game_dir: &Path, snapshot: Option<&[u8]>) -> R
     let known: HashSet<_> = entries_mut(&mut baseline)?.iter()
         .chain(entries_mut(&mut theirs)?.iter()).map(address_key).collect();
     let additions: Vec<_> = entries_mut(&mut root)?.iter().filter(|tag| !known.contains(&address_key(tag))).cloned().collect();
+    let fingerprints = additions.iter().map(entry_fingerprint).collect::<Result<Vec<_>>>()?;
+    let additions: Vec<_> = additions.into_iter().zip(&fingerprints)
+        .filter(|(_, digest)| fingerprints.iter().filter(|other| *other == *digest).count() == 1)
+        .map(|(tag, _)| tag).collect();
     if current.as_deref() != snapshot {
         merge_missing(&mut root, &mut theirs)?;
     }
@@ -631,7 +669,7 @@ mod tests {
         let (_dir, paths, game) = shared_setup();
         put(&paths.shared_dir(), "one.example");
         put(&paths.shared_dir(), "two.example");
-        put(&game, "TWO.example");
+        put(&game, "two.example");
         put(&game, "mine.example");
 
         enable_shared_list(&paths, &game).unwrap();
@@ -640,6 +678,41 @@ mod tests {
         let expected = ["one.example", "two.example", "mine.example"];
         assert_eq!(addresses(&paths.shared_dir()), expected);
         assert_eq!(addresses(&game), expected);
+    }
+
+    #[test]
+    fn shared_rows_with_same_address_keep_separate_ownership() {
+        let (_dir, paths, game) = shared_setup();
+        let other = server("other", "same", ResourcePackPolicy::Prompt);
+        let first = server("mine", "same", ResourcePackPolicy::Accept);
+        let second = server("mine", "same", ResourcePackPolicy::Decline);
+        add(&paths.shared_dir(), &other).unwrap();
+        add(&game, &first).unwrap();
+        add(&game, &second).unwrap();
+        enable_shared_list(&paths, &game).unwrap();
+        assert_eq!(list(&paths.shared_dir()).unwrap(), [other, first.clone(), second.clone()]);
+        disable_shared_list(&paths, &game).unwrap();
+        assert_eq!(list(&game).unwrap(), [first, second]);
+    }
+
+    #[test]
+    fn ambiguous_duplicate_is_not_restored() {
+        let (_dir, paths, game) = shared_setup();
+        put(&game, "mine");
+        enable_shared_list(&paths, &game).unwrap();
+        put(&paths.shared_dir(), "mine");
+        disable_shared_list(&paths, &game).unwrap();
+        assert!(list(&game).unwrap().is_empty());
+    }
+
+    #[test]
+    fn missing_master_keeps_local_copy_on_disable() {
+        let (_dir, paths, game) = shared_setup();
+        put(&game, "mine");
+        enable_shared_list(&paths, &game).unwrap();
+        std::fs::remove_file(paths.shared_dir().join(SERVERS_FILE)).unwrap();
+        disable_shared_list(&paths, &game).unwrap();
+        assert_eq!(addresses(&game), ["mine"]);
     }
 
     #[test]
