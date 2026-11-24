@@ -29,7 +29,7 @@ const valid = computed(() => {
 const items = computed(() => [
   { label: t.gallery.preview, action: () => { emit('preview'); emit('close') } },
   ...(image.value ? [
-    { label: t.editor.open, action: () => { emit('edit'); emit('close') } },
+    ...(api.nativeScreenshotEditorAvailable ? [{ label: t.editor.open, action: () => { emit('edit'); emit('close') } }] : []),
     { label: t.editor.copyOriginal, action: () => {
       void tasks.guard(async () => {
         await copyOriginalScreenshot(props.item)

@@ -5,7 +5,7 @@ import { t } from '../i18n'
 export type ScreenshotImage = { source: MediaSource; instanceId: string | null; fileName: string; path: string }
 const MAX_PIXELS = 24_000_000
 
-export async function loadScreenshotImage(item: ScreenshotImage): Promise<ImageBitmap> {
+async function loadScreenshotImage(item: ScreenshotImage): Promise<ImageBitmap> {
   // Asset URLs may be cross-origin. Reading over IPC keeps the canvas exportable.
   let blob: Blob
   if (api.isTauri) blob = new Blob([await api.readMediaForEdit(item)])
@@ -22,7 +22,7 @@ export async function loadScreenshotImage(item: ScreenshotImage): Promise<ImageB
   return bitmap
 }
 
-export function screenshotPng(canvas: HTMLCanvasElement): Promise<Blob> {
+function screenshotPng(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error(t.editor.encodeFailed)), 'image/png'))
 }
 
@@ -38,7 +38,7 @@ function writeClipboardPng(image: () => Promise<Blob>): Promise<void> {
   return navigator.clipboard.write([new ClipboardItem({ 'image/png': image() })])
 }
 
-export function copyScreenshotCanvas(canvas: HTMLCanvasElement): Promise<void> {
+function copyScreenshotCanvas(canvas: HTMLCanvasElement): Promise<void> {
   if (!nativeClipboard()) return writeClipboardPng(() => screenshotPng(canvas))
   const ctx = canvas.getContext('2d')
   if (!ctx) return Promise.reject(new Error(t.editor.encodeFailed))

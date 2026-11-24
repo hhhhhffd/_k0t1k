@@ -494,8 +494,8 @@ const editHeaders = (args: object) => {
   return { 'x-args': btoa(String.fromCharCode(...json)) }
 }
 export const readMediaForEdit = (item: MediaRef) => call<ArrayBuffer>('read_media_for_edit', mediaArgs(item))
-export const exportMediaEdit = (item: MediaRef, png: Uint8Array) =>
-  callBinary<string>('export_media_edit', png, editHeaders(mediaArgs(item)))
+export const nativeScreenshotEditorAvailable = isTauri && navigator.userAgent.includes('Windows')
+export const openScreenshotEditor = (item: MediaRef) => call<void>('open_screenshot_editor', mediaArgs(item))
 export const copyEditedImage = (image: Uint8Array, width: number, height: number) =>
   callBinary<void>('copy_edited_image', image, editHeaders({ width, height }))
 export const openMedia = (item: MediaRef) => call<void>('open_media', mediaArgs(item))

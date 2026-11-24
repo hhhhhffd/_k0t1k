@@ -3,14 +3,9 @@
 export const en = {
   gallery: { openWith: 'Open with…', copyFile: 'Copy file', cutFile: 'Cut file', preview: 'Open', reveal: 'Show in folder', rename: 'Rename', renameInvalid: 'Enter a plain file name with a valid extension.', deleteConfirm: 'Delete this file?', sharedDelete: 'This file is shared and will be removed for all instances.', title: 'Gallery', allTypes: 'All media', images: 'Screenshots', videos: 'Videos', allInstances: 'All instances', shared: 'Shared', openScreenshots: 'Shared screenshots folder', openVideos: 'Shared videos folder', empty: 'No media found. Screenshots and existing videos will appear here.', error: 'Could not load the gallery.', retry: 'Try again', open: 'Open externally', playbackSpeed: 'Playback speed', buffering: 'Buffering…', videoError: 'This video cannot be played here. Open it in an external player.' },
   editor: {
-    open: 'Edit', title: 'Screenshot editor', toolbar: 'Annotation tools', canvas: 'Screenshot canvas',
-    tools: { select: 'Select and move', crop: 'Crop', pen: 'Draw', line: 'Line', arrow: 'Arrow', rectangle: 'Rectangle', ellipse: 'Ellipse', highlight: 'Highlight', text: 'Text', step: 'Numbered step', blur: 'Blur', pixelate: 'Pixelate', redact: 'Black out' },
-    color: 'Color', width: 'Thickness', text: 'Text', textHint: 'Type, then click the image',
-    zoom: 'Change zoom', fit: 'Fit', undo: 'Undo', redo: 'Redo', deleteMark: 'Delete annotation',
-    copy: 'Copy image', copyOriginal: 'Copy original', originalCopied: 'Original image copied', saveCopy: 'Save PNG copy', copied: 'Image copied', saved: (name: string) => `Saved ${name}`,
-    loadFailed: 'Could not read the screenshot.', tooLarge: 'The screenshot is too large. The editor supports up to 24 megapixels.',
-    encodeFailed: 'Could not create the image.', copyUnavailable: 'Image clipboard is not available here. Save a PNG copy instead.',
-    unsaved: 'There are changes that have not been saved or copied.', discard: 'Discard changes',
+    open: 'Edit', copyOriginal: 'Copy original', originalCopied: 'Original image copied',
+    loadFailed: 'Could not read the screenshot.', tooLarge: 'The screenshot is too large. The clipboard supports up to 24 megapixels.',
+    encodeFailed: 'Could not create the image.', copyUnavailable: 'Image clipboard is not available here.',
   },
   common: {
     cancel: 'Cancel',

@@ -39,7 +39,14 @@ pub async fn agent_args(state: &AppState, instance: &Instance, settings: &Effect
             if let Some(error) = cleanup {
                 log.line("launcher", &tr_fmt!("Cannot remove an old overlay version: {error}", "Не удалось удалить старую версию оверлея: {error}"));
             }
-            overlay::agent_args(&jar, &dir, i18n::language(), settings.overlay_scale)
+            let mut args = overlay::agent_args(&jar, &dir, i18n::language(), settings.overlay_scale);
+            if cfg!(windows) && let Ok(exe) = std::env::current_exe() {
+                let portable = std::env::args_os().any(|arg| arg == crate::onboarding::PORTABLE_HERE);
+                args.push(format!("-Dk0t1k.screenshotEditor.executable={}", exe.display()));
+                args.push(format!("-Dk0t1k.screenshotEditor.instanceId={}", instance.id));
+                args.push(format!("-Dk0t1k.screenshotEditor.portableHere={portable}"));
+            }
+            args
         }
         Err(error) => {
             log.line("launcher", &tr_fmt!("Cannot prepare the overlay, starting without it: {error}", "Не удалось подготовить оверлей, запуск без него: {error}"));

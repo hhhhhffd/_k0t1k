@@ -3175,6 +3175,7 @@ version = "0.26.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "645329c490783f3ea465d2b6c7c08286fece97f15e714fd533b6c70a3ead2252"
 dependencies = [
+ "ab_glyph",
  "approx",
  "getrandom 0.3.4",
  "image",

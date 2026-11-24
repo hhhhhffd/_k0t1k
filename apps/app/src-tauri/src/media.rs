@@ -1,6 +1,6 @@
 //! Gallery of existing screenshots and videos. Paths are derived only from known sources.
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -228,34 +228,25 @@ pub(crate) async fn media_path(
     instance_id: Option<String>,
     file_name: String,
 ) -> CommandResult<PathBuf> {
-    if !valid_name(&file_name) || !valid_extension(Path::new(&file_name), source) {
-        return Err(AppError::new("invalid media file name"));
-    }
     let folder = source_folder(state, source, instance_id).await?;
     let shared = state.paths.shared_dir().join(source.folder());
-    blocking(move || {
-        let folder = validated_folder(&folder, &shared)?
-            .ok_or_else(|| Error::Other("invalid media folder".into()))?;
-        let path = folder.join(file_name);
-        let metadata = std::fs::symlink_metadata(&path).at(&path)?;
-        if !metadata.is_file() || link_like(&metadata) {
-            return Err(Error::Other("invalid media file".into()));
-        }
-        Ok(path)
-    })
-    .await
+    blocking(move || media_file_in(&folder, &shared, source, &file_name)).await
+}
+
+pub(crate) fn media_file_in(folder: &Path, shared: &Path, source: MediaSource, file_name: &str) -> k0t1k_core::Result<PathBuf> {
+    if !valid_name(file_name) || !valid_extension(Path::new(file_name), source) {
+        return Err(Error::Other("invalid media file name".into()));
+    }
+    let folder = validated_folder(folder, shared)?.ok_or_else(|| Error::Other("invalid media folder".into()))?;
+    let path = folder.join(file_name);
+    let metadata = std::fs::symlink_metadata(&path).at(&path)?;
+    if !metadata.is_file() || link_like(&metadata) {
+        return Err(Error::Other("invalid media file".into()));
+    }
+    Ok(path)
 }
 
 const MAX_EDIT_PIXELS: u64 = 24_000_000;
-const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EditSource {
-    source: MediaSource,
-    instance_id: Option<String>,
-    file_name: String,
-}
 
 #[derive(Deserialize)]
 struct ImageSize {
@@ -272,33 +263,6 @@ fn binary_args<T: serde::de::DeserializeOwned>(request: &Request<'_>) -> Command
 fn valid_size(width: u32, height: u32) -> bool {
     width > 0 && height > 0 && width <= 32768 && height <= 32768
         && u64::from(width) * u64::from(height) <= MAX_EDIT_PIXELS
-}
-
-fn valid_png(bytes: &[u8]) -> bool {
-    if bytes.len() < 45 || bytes.len() > MAX_PNG_BYTES || &bytes[..8] != b"\x89PNG\r\n\x1a\n"
-        || &bytes[8..16] != b"\0\0\0\rIHDR" { return false; }
-    let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
-    let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
-    let depth = bytes[24];
-    let color = bytes[25];
-    if !valid_size(width, height)
-        || !match color { 0 => matches!(depth, 1 | 2 | 4 | 8 | 16), 2 | 4 | 6 => matches!(depth, 8 | 16), 3 => matches!(depth, 1 | 2 | 4 | 8), _ => false }
-        || bytes[26] != 0 || bytes[27] != 0 || bytes[28] > 1 { return false; }
-    let mut pos = 33;
-    let mut idat = false;
-    while pos + 12 <= bytes.len() {
-        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
-        let Some(end) = pos.checked_add(12).and_then(|p| p.checked_add(len)) else { return false; };
-        if end > bytes.len() { return false; }
-        match &bytes[pos + 4..pos + 8] {
-            b"IDAT" => idat = true,
-            b"IEND" => return idat && len == 0 && end == bytes.len() && &bytes[pos + 8..end] == b"\xaeB`\x82",
-            b"IHDR" => return false,
-            _ => {}
-        }
-        pos = end;
-    }
-    false
 }
 
 fn safe_image_dimensions(bytes: &[u8]) -> bool {
@@ -346,36 +310,33 @@ pub async fn read_media_for_edit(state: State<'_, AppState>, source: MediaSource
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Open the same standalone native editor that the in-game overlay can call.
 #[tauri::command]
-pub async fn export_media_edit(state: State<'_, AppState>, request: Request<'_>) -> CommandResult<String> {
-    let args: EditSource = binary_args(&request)?;
-    if !args.source.image() { return Err(AppError::new("only screenshots can be edited")); }
-    let InvokeBody::Raw(bytes) = request.body() else { return Err(AppError::new("expected PNG bytes")); };
-    if !valid_png(bytes) { return Err(AppError::new("invalid or oversized PNG")); }
-    let path = media_path(&state, args.source, args.instance_id, args.file_name).await?;
-    let bytes = bytes.clone();
-    blocking(move || {
-        let stem = path.file_stem().and_then(|s| s.to_str()).ok_or_else(|| Error::Other("invalid media name".into()))?;
-        // Leave room for the suffix and the filesystem's 255-byte component limit.
-        let stem: String = stem.chars().scan(0, |used, ch| { *used += ch.len_utf8(); (*used <= 210).then_some(ch) }).collect();
-        for n in 0..10_000 {
-            let name = if n == 0 { format!("{stem} (edited).png") } else { format!("{stem} (edited {n}).png") };
-            let dest = path.with_file_name(&name);
-            match std::fs::OpenOptions::new().write(true).create_new(true).open(&dest) {
-                Ok(mut file) => {
-                    if let Err(error) = file.write_all(&bytes) {
-                        drop(file);
-                        std::fs::remove_file(&dest).at(&dest)?;
-                        return Err(error).at(&dest);
-                    }
-                    return Ok(name);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(e) => return Err(e).at(&dest),
-            }
+pub async fn open_screenshot_editor(state: State<'_, AppState>, source: MediaSource, instance_id: Option<String>, file_name: String) -> CommandResult<()> {
+    #[cfg(windows)]
+    {
+        use crate::{native_editor_entry::{EDIT_SCREENSHOT, EDIT_SHARED_SCREENSHOT}, onboarding::PORTABLE_HERE};
+        if !source.image() { return Err(AppError::new("only screenshots can be edited")); }
+        media_path(&state, source, instance_id.clone(), file_name.clone()).await?;
+        let exe = std::env::current_exe()?;
+        let mut child = tokio::process::Command::new(&exe);
+        if let Some(parent) = exe.parent() { child.current_dir(parent); }
+        if let Some(id) = instance_id {
+            child.arg(EDIT_SCREENSHOT).arg(id);
+        } else {
+            child.arg(EDIT_SHARED_SCREENSHOT);
         }
-        Err(Error::Other("too many edited copies".into()))
-    }).await
+        child.arg(file_name);
+        if std::env::args_os().any(|arg| arg == PORTABLE_HERE) { child.arg(PORTABLE_HERE); }
+        let status = child.spawn()?.wait().await?;
+        if !status.success() { return Err(AppError::new(format!("the screenshot editor exited with {status}"))); }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, source, instance_id, file_name);
+        Err(AppError::new("the native screenshot editor is only available on Windows"))
+    }
 }
 
 #[tauri::command]
@@ -548,10 +509,8 @@ mod tests {
         png[25] = 6;
         png[37..41].copy_from_slice(b"IDAT");
         png[45..].copy_from_slice(b"\0\0\0\0IEND\xaeB`\x82");
-        assert!(valid_png(&png));
         assert!(safe_image_dimensions(&png));
         png[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
-        assert!(!valid_png(&png));
         assert!(!safe_image_dimensions(&png));
         let jpeg = [0xff, 0xd8, 0xff, 0xc0, 0, 8, 8, 0, 10, 0, 20, 1];
         assert!(safe_image_dimensions(&jpeg));

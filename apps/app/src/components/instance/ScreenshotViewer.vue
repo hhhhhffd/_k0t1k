@@ -7,7 +7,7 @@ import { t } from '../../i18n'
 import { formatBytes, formatRelative } from '../../utils/format'
 import CopyOriginalButton from '../CopyOriginalButton.vue'
 
-const props = defineProps<{ shots: Screenshot[]; index: number; instanceId: string }>()
+const props = defineProps<{ shots: Screenshot[]; index: number; instanceId: string; editing: boolean }>()
 const emit = defineEmits<{ close: []; 'update:index': [index: number]; open: [shot: Screenshot]; edit: [shot: Screenshot]; delete: [shot: Screenshot] }>()
 
 const shot = computed(() => props.shots[props.index])
@@ -39,7 +39,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           </p>
         </div>
         <CopyOriginalButton :item="{ source: 'screenshots', instanceId, fileName: shot.fileName, path: shot.path }" />
-        <button class="btn" @click="emit('edit', shot)"><Pencil :size="15" />{{ t.editor.open }}</button>
+        <button v-if="api.nativeScreenshotEditorAvailable" class="btn" :disabled="editing" @click="emit('edit', shot)"><Pencil :size="15" />{{ t.editor.open }}</button>
         <button class="btn" @click="emit('open', shot)"><ExternalLink :size="15" />{{ t.shots.open }}</button>
         <button class="btn btn-danger" @click="emit('delete', shot)"><Trash2 :size="15" />{{ t.common.delete }}</button>
         <button class="btn btn-ghost btn-icon text-white" :aria-label="t.common.closeLabel" @click="emit('close')"><X :size="18" /></button>

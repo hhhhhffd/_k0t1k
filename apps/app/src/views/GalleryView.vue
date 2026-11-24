@@ -9,7 +9,6 @@ import { useTasksStore } from '../stores/tasks'
 import CopyOriginalButton from '../components/CopyOriginalButton.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import MediaActions from '../components/MediaActions.vue'
-import ScreenshotEditor from '../components/ScreenshotEditor.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
 import VideoThumbnail from '../components/VideoThumbnail.vue'
 
@@ -22,7 +21,7 @@ const type = ref('all')
 const instance = ref('all')
 const selected = ref<MediaItem | null>(null)
 const preview = ref<MediaItem | null>(null)
-const editing = ref<MediaItem | null>(null)
+const editing = ref(false)
 const previewPanel = ref<HTMLElement | null>(null)
 const typeOptions = computed(() => [
   { value: 'all', label: t.gallery.allTypes },
@@ -68,6 +67,13 @@ async function view(item: MediaItem) {
   await nextTick()
   previewPanel.value?.scrollIntoView({ block: 'nearest' })
 }
+async function edit(item: MediaItem) {
+  if (editing.value || item.kind !== 'image') return
+  editing.value = true
+  try {
+    await tasks.guard(async () => { await api.openScreenshotEditor(item); await load() })
+  } finally { editing.value = false }
+}
 function openSelected() { if (preview.value) void tasks.guard(() => api.openMedia(preview.value!)) }
 function openShared(source: 'sharedScreenshots' | 'sharedVideos') { void tasks.guard(() => api.openMediaFolder(source)) }
 onMounted(load)
@@ -89,7 +95,7 @@ onMounted(load)
       <div class="flex flex-wrap items-center gap-2">
         <span class="min-w-24 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
         <CopyOriginalButton v-if="preview.kind === 'image'" :item="preview" />
-        <button v-if="preview.kind === 'image'" class="btn" @click="editing = preview"><Pencil :size="15" />{{ t.editor.open }}</button>
+        <button v-if="api.nativeScreenshotEditorAvailable && preview.kind === 'image'" class="btn" :disabled="editing" @click="edit(preview)"><Pencil :size="15" />{{ t.editor.open }}</button>
         <button v-if="preview.kind === 'image'" class="btn" @click="openSelected"><ExternalLink :size="15" />{{ t.gallery.open }}</button>
         <button class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
       </div>
@@ -109,7 +115,6 @@ onMounted(load)
         </button>
       </li>
     </ul>
-    <MediaActions v-if="context" :item="context.item" :x="context.x" :y="context.y" :shared="context.item.instanceId === null" @close="context = null" @preview="view(context!.item)" @edit="editing = context!.item" @changed="changed" />
-    <ScreenshotEditor v-if="editing" :item="editing" @close="editing = null" @saved="load" />
+    <MediaActions v-if="context" :item="context.item" :x="context.x" :y="context.y" :shared="context.item.instanceId === null" @close="context = null" @preview="view(context!.item)" @edit="edit(context!.item)" @changed="changed" />
   </section>
 </template>

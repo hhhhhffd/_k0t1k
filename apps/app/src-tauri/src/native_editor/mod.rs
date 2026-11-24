@@ -11,6 +11,7 @@ use eframe::egui::{
     TextureOptions, Vec2,
 };
 use image::{ImageFormat, ImageReader, RgbaImage};
+use k0t1k_core::i18n::tr;
 use render::{Crop, Mark, Point, Tool};
 
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -25,7 +26,7 @@ pub fn run(path: PathBuf) -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        "Screenshot editor",
+        tr("Screenshot editor", "Редактор скриншотов"),
         options,
         Box::new(move |_cc| Ok(Box::new(Editor::new(path, source)))),
     )
@@ -51,8 +52,17 @@ fn load_image(path: &Path) -> Result<RgbaImage, String> {
     let (width, height) = ImageReader::with_format(Cursor::new(&bytes), format)
         .into_dimensions()
         .map_err(|e| format!("Invalid image: {e}"))?;
-    if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err("Image exceeds the 24 megapixel limit".into());
+    if width == 0
+        || height == 0
+        || width > 8192
+        || height > 8192
+        || u64::from(width) * u64::from(height) > MAX_PIXELS
+    {
+        return Err(tr(
+            "Image exceeds the editor size limit",
+            "Снимок слишком большой для редактора",
+        )
+        .into());
     }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(width);
@@ -105,6 +115,7 @@ impl Mode {
 struct State {
     crop: Crop,
     marks: Vec<Mark>,
+    revision: u64,
 }
 
 struct Editor {
@@ -124,6 +135,10 @@ struct Editor {
     dirty: bool,
     font: Option<ab_glyph::FontArc>,
     status: String,
+    next_revision: u64,
+    saved_revision: u64,
+    confirm_close: bool,
+    close_approved: bool,
 }
 
 impl Editor {
@@ -148,6 +163,7 @@ impl Editor {
             state: State {
                 crop,
                 marks: Vec::new(),
+                revision: 0,
             },
             undo: Vec::new(),
             redo: Vec::new(),
@@ -162,10 +178,19 @@ impl Editor {
             dirty: true,
             font,
             status,
+            next_revision: 1,
+            saved_revision: 0,
+            confirm_close: false,
+            close_approved: false,
         }
     }
     fn checkpoint(&mut self) {
+        if self.undo.len() == 60 {
+            self.undo.remove(0);
+        }
         self.undo.push(self.state.clone());
+        self.state.revision = self.next_revision;
+        self.next_revision += 1;
         self.redo.clear();
         self.dirty = true;
     }
@@ -190,6 +215,13 @@ impl Editor {
     fn save(&mut self) -> Result<PathBuf, String> {
         let image = self.rendered.as_ref().ok_or("Image is not ready")?;
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        let stem: String = stem
+            .chars()
+            .scan(0, |size, ch| {
+                *size += ch.len_utf8();
+                (*size <= 210).then_some(ch)
+            })
+            .collect();
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
         for number in 1..=10000 {
             let path = parent.join(format!("{stem}-edited-{number}.png"));
@@ -199,7 +231,10 @@ impl Editor {
                         drop(file);
                         return match fs::remove_file(&path) {
                             Ok(()) => Err(format!("Cannot save image: {error}")),
-                            Err(cleanup) => Err(format!("Cannot save image: {error}; cannot remove partial file {}: {cleanup}", path.display())),
+                            Err(cleanup) => Err(format!(
+                                "Cannot save image: {error}; cannot remove partial file {}: {cleanup}",
+                                path.display()
+                            )),
                         };
                     }
                     return Ok(path);
@@ -214,7 +249,20 @@ impl Editor {
         if self.draft.is_empty() {
             return;
         }
-        if self.mode == Mode::Crop && self.draft.len() > 1 {
+        if self.mode == Mode::Select && self.draft.len() > 1 {
+            if let Some(index) = self.selected {
+                let first = self.draft[0];
+                let last = *self.draft.last().unwrap();
+                let (dx, dy) = (last.x - first.x, last.y - first.y);
+                if dx.hypot(dy) >= 1.0 {
+                    self.checkpoint();
+                    for point in &mut self.state.marks[index].points {
+                        point.x += dx;
+                        point.y += dy;
+                    }
+                }
+            }
+        } else if self.mode == Mode::Crop && self.draft.len() > 1 {
             let first = self.draft[0];
             let last = *self.draft.last().unwrap();
             let x = first.x.min(last.x).floor() as u32;
@@ -261,21 +309,54 @@ impl Editor {
 
 impl eframe::App for Editor {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if ctx.input(|input| input.viewport().close_requested())
+            && !self.close_approved
+            && self.saved_revision != self.state.revision
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_close = true;
+        }
+        if self.confirm_close {
+            egui::Window::new(tr("Unsaved changes", "Несохранённые изменения"))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(&ctx, |ui| {
+                    ui.label(tr(
+                        "Close without saving this edit?",
+                        "Закрыть редактор без сохранения изменений?",
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("Keep editing", "Продолжить правку")).clicked()
+                        {
+                            self.confirm_close = false;
+                        }
+                        if ui
+                            .button(tr("Discard changes", "Отбросить изменения"))
+                            .clicked()
+                        {
+                            self.close_approved = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                });
+        }
         ui.horizontal_wrapped(|ui| {
             for (mode, label) in [
-                (Mode::Select, "Select"),
-                (Mode::Crop, "Crop"),
-                (Mode::Arrow, "Arrow"),
-                (Mode::Line, "Line"),
-                (Mode::Pen, "Pen"),
-                (Mode::Rectangle, "Rectangle"),
-                (Mode::Ellipse, "Ellipse"),
-                (Mode::Text, "Text"),
-                (Mode::Step, "Step"),
-                (Mode::Highlight, "Highlight"),
-                (Mode::Blur, "Blur"),
-                (Mode::Pixelate, "Pixelate"),
-                (Mode::Redact, "Redact"),
+                (Mode::Select, tr("Select", "Выделить")),
+                (Mode::Crop, tr("Crop", "Обрезка")),
+                (Mode::Arrow, tr("Arrow", "Стрелка")),
+                (Mode::Line, tr("Line", "Линия")),
+                (Mode::Pen, tr("Pen", "Карандаш")),
+                (Mode::Rectangle, tr("Rectangle", "Прямоугольник")),
+                (Mode::Ellipse, tr("Ellipse", "Эллипс")),
+                (Mode::Text, tr("Text", "Текст")),
+                (Mode::Step, tr("Step", "Номер")),
+                (Mode::Highlight, tr("Highlight", "Подсветка")),
+                (Mode::Blur, tr("Blur", "Размытие")),
+                (Mode::Pixelate, tr("Pixelate", "Пикселизация")),
+                (Mode::Redact, tr("Black out", "Скрыть чёрным")),
             ] {
                 if ui.selectable_label(self.mode == mode, label).clicked() {
                     self.mode = mode;
@@ -331,14 +412,21 @@ impl eframe::App for Editor {
                     height: self.source.height(),
                 };
             }
-            if ui.button("Save PNG").clicked() {
+            if ui
+                .button(tr("Save PNG copy", "Сохранить копию PNG"))
+                .clicked()
+            {
                 self.refresh(ui.ctx());
                 self.status = match self.save() {
-                    Ok(path) => format!("Saved: {}", path.display()),
+                    Ok(path) => {
+                        self.saved_revision = self.state.revision;
+                        self.confirm_close = false;
+                        format!("{} {}", tr("Saved:", "Сохранено:"), path.display())
+                    }
                     Err(error) => error,
                 };
             }
-            if ui.button("Copy image").clicked() {
+            if ui.button(tr("Copy image", "Копировать картинку")).clicked() {
                 self.refresh(ui.ctx());
                 if let Some(image) = &self.rendered {
                     ui.ctx().copy_image(ColorImage::from_rgba_unmultiplied(
@@ -389,9 +477,19 @@ impl eframe::App for Editor {
                 }
             }
         }
-        if response.drag_started() && !matches!(self.mode, Mode::Select | Mode::Text | Mode::Step) {
+        if response.drag_started() && !matches!(self.mode, Mode::Text | Mode::Step) {
             if let Some(pos) = response.interact_pointer_pos() {
-                self.draft = vec![to_point(pos)];
+                let point = to_point(pos);
+                if self.mode == Mode::Select {
+                    self.selected = self
+                        .state
+                        .marks
+                        .iter()
+                        .rposition(|mark| render::hit_mark(mark, point, 8.0 / scale));
+                }
+                if self.mode != Mode::Select || self.selected.is_some() {
+                    self.draft = vec![point];
+                }
             }
         }
         if response.dragged() && !self.draft.is_empty() {

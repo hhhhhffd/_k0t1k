@@ -18,6 +18,10 @@ mod logging;
 mod media;
 #[cfg(windows)]
 mod media_windows;
+#[cfg(windows)]
+mod native_editor;
+#[cfg(windows)]
+mod native_editor_entry;
 mod onboarding;
 mod overlay;
 mod platform;
@@ -37,6 +41,8 @@ mod worlds;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 pub fn run() {
+    #[cfg(windows)]
+    if native_editor_entry::run_if_requested() { return; }
     // Before anything else: after a restart the previous process must be gone, or the single-instance
     // plugin below would hand control to it.
     let mut report = None;
@@ -194,7 +200,7 @@ pub fn run() {
             worlds::install_datapack,
             media::list_media,
             media::read_media_for_edit,
-            media::export_media_edit,
+            media::open_screenshot_editor,
             media::copy_edited_image,
             media::open_media,
             media::open_media_with,
