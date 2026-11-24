@@ -96,6 +96,12 @@ pub fn scan_resources(game_dir: &Path, kind: ResourceKind) -> Result<Vec<LocalRe
         }
 
         let file_type = entry.file_type().at(&path)?;
+        let base = base_name(&lower);
+        if kind == ResourceKind::Mod
+            && (file_type.is_dir() || ![".jar", ".litemod", ".zip"].iter().any(|ext| base.ends_with(ext)))
+        {
+            continue;
+        }
         let entry_metadata = entry.metadata().at(&path)?;
         let size = if file_type.is_file() { entry_metadata.len() } else { 0 };
         let modified = entry_metadata.modified().ok().map(chrono::DateTime::<chrono::Utc>::from);
@@ -106,6 +112,11 @@ pub fn scan_resources(game_dir: &Path, kind: ResourceKind) -> Result<Vec<LocalRe
                 None
             }
         };
+        let origin = index.iter().find(|item| item.data.filename == base_name(&file_name));
+        // Legacy mods can be ZIPs; show them only when their descriptor or index identifies them.
+        if kind == ResourceKind::Mod && base.ends_with(".zip") && metadata.is_none() && origin.is_none() {
+            continue;
+        }
         let nested_root = if is_pack_kind(kind) && (file_type.is_dir() || lower.ends_with(".zip") || lower.ends_with(".zip.disabled")) {
             nested_pack::nested_root_of(&path)
         } else {
@@ -122,10 +133,7 @@ pub fn scan_resources(game_dir: &Path, kind: ResourceKind) -> Result<Vec<LocalRe
             is_dir: file_type.is_dir(),
             modified,
             metadata,
-            origin: index
-                .iter()
-                .find(|index| index.data.filename == base_name(&file_name))
-                .map(|index| index.data.clone()),
+            origin: origin.map(|item| item.data.clone()),
             file_name,
         });
     }
@@ -840,6 +848,9 @@ authors = "mezz, others"
         std::fs::write(mods.join("a.jar"), &jar).unwrap();
         std::fs::write(mods.join("b.jar.disabled"), b"not a zip").unwrap();
         std::fs::write(mods.join("c.jar.part"), b"partial").unwrap();
+        std::fs::write(mods.join("README.txt"), b"not a mod").unwrap();
+        std::fs::create_dir(mods.join("notes")).unwrap();
+        std::fs::write(mods.join("resources.zip"), zip_of(&[("pack.mcmeta", b"{}")]).into_inner()).unwrap();
         let index = PwMod {
             filename: "a.jar".into(),
             ..PwMod::default()
