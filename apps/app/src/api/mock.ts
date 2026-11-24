@@ -934,7 +934,23 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
     }
     case 'list_media': return clone(instances.flatMap((instance) => screenshotsFor(instance.id).map((shot) => ({ ...shot, instanceId: instance.id, instanceName: instance.name, source: 'screenshots', kind: 'image' }))))
     case 'open_media':
+    case 'reveal_media':
     case 'open_media_folder': return undefined
+    case 'delete_media':
+    case 'rename_media': {
+      const list = screenshotsFor(a.instanceId as string)
+      const idx = list.findIndex((x) => x.fileName === a.fileName)
+      if (idx < 0) throw new Error('Media file not found')
+      if (cmd === 'delete_media') list.splice(idx, 1)
+      else {
+        const name = a.newName as string
+        if (!name || /[\\/:*?"<>|\x00-\x1f\x7f]/.test(name) || !/\.(png|jpe?g)$/i.test(name) || list.some((x) => x.fileName === name)) throw new Error('Invalid or existing media file name')
+        const shot = list[idx]!
+        shot.path = shot.path.slice(0, shot.path.length - shot.fileName.length) + name
+        shot.fileName = name
+      }
+      return undefined
+    }
     case 'list_screenshots': return clone(screenshotsFor(a.instanceId as string))
     case 'open_screenshot':
     case 'open_screenshots_folder': return undefined
