@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ExternalLink, FolderOpen, Film, RefreshCw, X } from '@lucide/vue'
+import { ExternalLink, FolderOpen, RefreshCw, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import * as api from '../api/commands'
 import type { MediaItem } from '../api/types'
@@ -9,6 +9,7 @@ import { useTasksStore } from '../stores/tasks'
 import SelectMenu from '../components/SelectMenu.vue'
 import MediaActions from '../components/MediaActions.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
+import VideoThumbnail from '../components/VideoThumbnail.vue'
 
 const instances = useInstancesStore()
 const tasks = useTasksStore()
@@ -52,8 +53,14 @@ async function load() {
   catch (e) { error.value = String(e) }
   finally { loading.value = false }
 }
-async function view(item: MediaItem) {
+function select(item: MediaItem) {
   selected.value = item
+  if (preview.value && preview.value.path !== item.path) preview.value = item
+}
+async function view(item: MediaItem) {
+  const wasOpen = !!preview.value
+  select(item)
+  if (wasOpen) return
   preview.value = item
   await nextTick()
   previewPanel.value?.scrollIntoView({ block: 'nearest' })
@@ -89,9 +96,9 @@ onMounted(load)
     <p v-else-if="!filtered.length" class="py-10 text-center text-faint">{{ t.gallery.empty }}</p>
     <ul v-else class="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2.5">
       <li v-for="item in filtered" :key="`${item.source}:${item.instanceId}:${item.fileName}`">
-        <button class="card group block w-full overflow-hidden text-left hover:border-accent/60" :class="selected === item ? '!border-accent !bg-accent/15' : ''" :aria-pressed="selected === item" @click="selected = item" @dblclick="view(item)" @keydown.enter.prevent="view(item)" @keydown="contextKey(item, $event)" @contextmenu="showContext(item, $event)">
+        <button class="card group block w-full overflow-hidden text-left hover:border-accent/60" :class="selected === item ? '!border-accent !bg-accent/15' : ''" :aria-pressed="selected === item" @click="select(item)" @dblclick="view(item)" @keydown.enter.prevent="view(item)" @keydown="contextKey(item, $event)" @contextmenu="showContext(item, $event)">
           <img v-if="item.kind === 'image'" :src="api.fileUrl(item.path)" :alt="item.fileName" loading="lazy" class="aspect-video w-full bg-raised object-cover" />
-          <span v-else class="flex aspect-video items-center justify-center bg-raised"><Film :size="32" class="text-faint" /></span>
+          <VideoThumbnail v-else :src="api.fileUrl(item.path)" />
           <span class="block truncate px-2 pt-1.5 text-[12px]">{{ item.fileName }}</span>
           <span class="block truncate px-2 pb-1.5 text-[11px] text-faint">{{ item.instanceName ?? t.gallery.shared }}</span>
         </button>
