@@ -29,6 +29,11 @@ const valid = computed(() => {
 const items = computed(() => [
   { label: t.gallery.preview, action: () => { emit('preview'); emit('close') } },
   { label: t.gallery.open, action: () => { void tasks.guard(() => api.openMedia(props.item)); emit('close') } },
+  ...(api.isTauri && navigator.userAgent.includes('Windows') ? [
+    { label: t.gallery.openWith, action: () => { void tasks.guard(() => api.openMediaWith(props.item)); emit('close') } },
+    { label: t.gallery.copyFile, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, false)); emit('close') } },
+    { label: t.gallery.cutFile, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, true)); emit('close') } },
+  ] : []),
   { label: t.gallery.reveal, action: () => { void tasks.guard(() => api.revealMedia(props.item)); emit('close') } },
   { label: t.gallery.rename, action: () => { dialog.value = 'rename' } },
   { label: t.common.delete, danger: true, action: () => { dialog.value = 'delete' } },

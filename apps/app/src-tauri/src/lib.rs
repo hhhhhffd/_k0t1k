@@ -14,6 +14,8 @@ mod java;
 mod launch;
 mod logging;
 mod media;
+#[cfg(windows)]
+mod media_windows;
 mod onboarding;
 mod overlay;
 mod platform;
@@ -186,6 +188,8 @@ pub fn run() {
             worlds::install_datapack,
             media::list_media,
             media::open_media,
+            media::open_media_with,
+            media::copy_media_file,
             media::delete_media,
             media::rename_media,
             media::reveal_media,

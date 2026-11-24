@@ -489,6 +489,8 @@ export const listMedia = () => call<MediaItem[]>('list_media')
 type MediaRef = Pick<MediaItem, 'source' | 'instanceId' | 'fileName'>
 const mediaArgs = (item: MediaRef) => ({ source: item.source, instanceId: item.instanceId, fileName: item.fileName })
 export const openMedia = (item: MediaRef) => call<void>('open_media', mediaArgs(item))
+export const openMediaWith = (item: MediaRef) => call<void>('open_media_with', mediaArgs(item))
+export const copyMediaFile = (item: MediaRef, cut: boolean) => call<void>('copy_media_file', { ...mediaArgs(item), cut })
 export const revealMedia = (item: MediaRef) => call<void>('reveal_media', mediaArgs(item))
 export const deleteMedia = (item: MediaRef) => call<void>('delete_media', mediaArgs(item))
 export const renameMedia = (item: MediaRef, newName: string) => call<void>('rename_media', { ...mediaArgs(item), newName })

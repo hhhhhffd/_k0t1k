@@ -934,6 +934,8 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       return { installed: [{ platform: v.platform, projectId: v.projectId, name: v.name, fileName, isDependency: false }], blocked: [], unresolvedDependencies: [] } satisfies InstallReport
     }
     case 'list_media': return clone(instances.flatMap((instance) => screenshotsFor(instance.id).map((shot) => ({ ...shot, instanceId: instance.id, instanceName: instance.name, source: 'screenshots', kind: 'image' }))))
+    case 'open_media_with':
+    case 'copy_media_file': throw new Error('Native media actions are unavailable in the browser mock')
     case 'open_media':
     case 'reveal_media':
     case 'open_media_folder': return undefined

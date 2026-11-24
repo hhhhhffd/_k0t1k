@@ -234,11 +234,8 @@ pub(crate) async fn media_path(
         let folder = validated_folder(&folder, &shared)?
             .ok_or_else(|| Error::Other("invalid media folder".into()))?;
         let path = folder.join(file_name);
-        if !std::fs::symlink_metadata(&path)
-            .at(&path)?
-            .file_type()
-            .is_file()
-        {
+        let metadata = std::fs::symlink_metadata(&path).at(&path)?;
+        if !metadata.is_file() || link_like(&metadata) {
             return Err(Error::Other("invalid media file".into()));
         }
         Ok(path)
@@ -257,6 +254,47 @@ pub async fn open_media(
     let path = media_path(&state, source, instance_id, file_name).await?;
     app.opener().open_path(path.display().to_string(), None::<&str>)?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn open_media_with(
+    window: tauri::WebviewWindow, state: State<'_, AppState>, source: MediaSource,
+    instance_id: Option<String>, file_name: String,
+) -> CommandResult<()> {
+    let path = media_path(&state, source, instance_id, file_name).await?;
+    native_action(window, path, None).await
+}
+
+#[tauri::command]
+pub async fn copy_media_file(
+    window: tauri::WebviewWindow, state: State<'_, AppState>, source: MediaSource,
+    instance_id: Option<String>, file_name: String, cut: bool,
+) -> CommandResult<()> {
+    let path = media_path(&state, source, instance_id, file_name).await?;
+    native_action(window, path, Some(cut)).await
+}
+
+#[cfg(windows)]
+async fn native_action(window: tauri::WebviewWindow, path: PathBuf, cut: Option<bool>) -> CommandResult<()> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let owner = window.clone();
+    window.run_on_main_thread(move || {
+        let result = owner.hwnd().map_err(|e| e.to_string()).and_then(|hwnd| {
+            let hwnd = hwnd.0 as _;
+            match cut {
+                Some(cut) => crate::media_windows::clipboard(hwnd, &path, cut),
+                None => crate::media_windows::open_with(hwnd, &path),
+            }
+        });
+        let _ = tx.send(result);
+    })?;
+    rx.await.map_err(|_| AppError::new("native media action failed"))?
+        .map_err(AppError::new)
+}
+
+#[cfg(not(windows))]
+async fn native_action(_window: tauri::WebviewWindow, _path: PathBuf, _cut: Option<bool>) -> CommandResult<()> {
+    Err(AppError::new("native media action is only available on Windows"))
 }
 
 #[tauri::command]
