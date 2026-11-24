@@ -219,7 +219,7 @@ pub async fn install_missing_mod_dependencies(
     paths: Vec<String>,
 ) -> CommandResult<InstallReport> {
     let state = state.inner().clone();
-    crate::worlds::ensure_stopped(&state, &instance_id)?;
+    let _edit = state.edit_stopped_instance(&instance_id)?;
     let instance = instance_of(&state, &instance_id).await?;
     let mut ctx = install_context(&state, &instance)?;
     // Unlike the catalog browser, repairs must not use a disabled loader component.
@@ -235,12 +235,9 @@ pub async fn install_missing_mod_dependencies(
         .collect();
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
     let task = format!("mod-dependencies:{instance_id}");
-    let title = tr(
-        "Installing mod dependencies",
-        "Установка зависимостей модов",
-    );
-    let progress = progress_fn(&app, &task, title);
-    tracked(&app, &task, title, async {
+    let title = format!("{} · {}", tr("Mod dependencies", "Зависимости модов"), instance.name);
+    let progress = progress_fn(&app, &task, &title);
+    tracked(&app, &task, &title, async {
         Ok(
             core_content::install_missing_mod_dependencies(&state.clients, &ctx, &paths, &progress)
                 .await?,

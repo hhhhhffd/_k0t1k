@@ -1,12 +1,14 @@
 // Mock of the plugin commands. The plugins themselves are the real bundled wasm, run in the same worker
 // as in the app; only the file access is faked: jars and packs live in memory.
+import { t } from '../i18n'
 import { callPlugin } from '../plugins/host'
-import type { InstallReport, JarScan, LocalResource, LocalResourceKind, ModCompat, PackCompat, PluginId, PluginInfo, ScanResult } from './types'
+import type { InstallReport, JarScan, LocalResource, LocalResourceKind, ModCompat, PackCompat, PluginId, PluginInfo, ProgressEvent, ScanResult } from './types'
 
 type Args = Record<string, unknown>
 export interface PluginMockContext {
   resourcesFor(instanceId: string, kind: LocalResourceKind): LocalResource[]
   minecraftVersion(instanceId: string): string
+  emitProgress(event: ProgressEvent): void
 }
 
 const PLUGIN_IDS: PluginId[] = ['ratscan', 'packconv']
@@ -189,13 +191,16 @@ export async function pluginCommand(cmd: string, a: Args, ctx: PluginMockContext
       // Real descriptor checking happens in Rust. Browser scenarios can seed the advice explicitly.
       return { value: structuredClone(modCompatibility.get(a.instanceId as string) ?? []) }
     case 'install_missing_mod_dependencies': {
+      const instanceId = a.instanceId as string
+      const event = { task: `mod-dependencies:${instanceId}`, title: t.modCompat.repairTitle, done: 0, total: 0 }
+      ctx.emitProgress({ ...event, stage: t.modCompat.downloading })
       await new Promise((resolve) => setTimeout(resolve, 350))
       if (dependencyInstallError) {
         const message = dependencyInstallError
         dependencyInstallError = null
+        ctx.emitProgress({ ...event, stage: t.tasks.error, error: message })
         throw new Error(message)
       }
-      const instanceId = a.instanceId as string
       const mods = modCompatibility.get(instanceId) ?? []
       const report: InstallReport = { installed: [], blocked: [], unresolvedDependencies: [] }
       const handled = new Set<string>()
@@ -214,6 +219,7 @@ export async function pluginCommand(cmd: string, a: Args, ctx: PluginMockContext
         })
       }
       modCompatibility.set(instanceId, mods.filter((mod) => mod.minecraftMismatch || mod.loaderMismatch || mod.dependencies.length))
+      ctx.emitProgress({ ...event, stage: t.modCompat.repairChecked, finished: true })
       return { value: report }
     }
     default:

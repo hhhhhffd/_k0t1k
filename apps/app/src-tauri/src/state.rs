@@ -1,4 +1,4 @@
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -118,6 +118,7 @@ pub struct AppState {
     pub instances: Arc<InstanceManager>,
     pub clients: Arc<Clients>,
     running: Arc<Mutex<HashMap<SessionId, RunEntry>>>,
+    stopped_instance_edits: Arc<Mutex<HashSet<String>>>,
     next_session: Arc<AtomicU64>,
     /// Background game installs by instance id, so deleting the instance can stop its download.
     game_installs: Arc<Mutex<HashMap<String, GameInstall>>>,
@@ -135,6 +136,18 @@ pub struct AppState {
     /// One slot: a new compress or a cancel replaces it.
     pub compressed_pack: Arc<Mutex<Option<CompressedPack>>>,
     next_pack_token: Arc<AtomicU64>,
+}
+
+/// Prevents a launch, deletion or a second repair while an instance is being edited.
+pub struct StoppedInstanceEdit<'a> {
+    state: &'a AppState,
+    instance_id: String,
+}
+
+impl Drop for StoppedInstanceEdit<'_> {
+    fn drop(&mut self) {
+        self.state.stopped_instance_edits().remove(&self.instance_id);
+    }
 }
 
 /// A folder pack zipped in memory and waiting for the user to replace the folder or save the zip.
@@ -161,6 +174,7 @@ impl AppState {
             location,
             http,
             running: Arc::default(),
+            stopped_instance_edits: Arc::default(),
             next_session: Arc::new(AtomicU64::new(1)),
             game_installs: Arc::default(),
             game_logs: Arc::default(),
@@ -196,6 +210,25 @@ impl AppState {
         self.running().values().any(|entry| entry.instance_id == instance_id)
     }
 
+    fn stopped_instance_edits(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.stopped_instance_edits.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn instance_edit_in_progress() -> AppError {
+        AppError::new(k0t1k_core::i18n::tr("This instance is being modified; try again when the task finishes", "Сборка изменяется. Повторите действие, когда задача завершится"))
+    }
+
+    pub fn edit_stopped_instance(&self, instance_id: &str) -> CommandResult<StoppedInstanceEdit<'_>> {
+        let running = self.running();
+        if running.values().any(|entry| entry.instance_id == instance_id) {
+            return Err(AppError::new(k0t1k_core::i18n::tr("Stop the game before changing this instance", "Остановите игру перед изменением сборки")));
+        }
+        if !self.stopped_instance_edits().insert(instance_id.to_owned()) {
+            return Err(Self::instance_edit_in_progress());
+        }
+        Ok(StoppedInstanceEdit { state: self, instance_id: instance_id.to_owned() })
+    }
+
     pub fn kill_requested(&self, session_id: SessionId) -> bool {
         self.running().get(&session_id).is_some_and(RunEntry::kill_requested)
     }
@@ -227,10 +260,17 @@ impl AppState {
         // Checked under the lock the updater also takes after it raises the flag, so a launch either
         // is seen by the updater or sees the flag.
         let mut running = self.running();
-        if crate::update::quitting() {
+        let error = if crate::update::quitting() {
+            Some(AppError::new(k0t1k_core::i18n::tr("The launcher is restarting to install an update", "Лаунчер перезапускается для установки обновления")))
+        } else if self.stopped_instance_edits().contains(instance_id) {
+            Some(Self::instance_edit_in_progress())
+        } else {
+            None
+        };
+        if let Some(error) = error {
             drop(running);
             self.logs().sessions.remove(&session_id);
-            return Err(AppError::new(k0t1k_core::i18n::tr("The launcher is restarting to install an update", "Лаунчер перезапускается для установки обновления")));
+            return Err(error);
         }
         running.insert(
             session_id,

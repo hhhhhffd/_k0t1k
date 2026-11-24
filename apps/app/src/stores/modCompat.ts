@@ -25,14 +25,20 @@ export interface ModCompatPrompt {
 
 type Choice = 'launch' | 'disable' | 'cancel'
 
+export const dependencyTask = (instanceId: string) => `mod-dependencies:${instanceId}`
+
+export function dependencyName(id: string) {
+  return id === 'fabric' || id === 'fabric_api' || id === 'fabric-api' ? 'Fabric API' : id
+}
+
 const loaderNames = (mod: ModCompat) => mod.madeForLoaders.map((id) => LOADER_LABELS[id]).join(' / ')
 
 const dependencyText = (dependency: MissingDependency) =>
   dependency.installed
-    ? t.modCompat.depWrongVersion(dependency.id, dependency.wanted ?? '?', dependency.installed)
-    : dependency.wanted
-      ? t.modCompat.depMissingVersion(dependency.id, dependency.wanted)
-      : t.modCompat.depMissing(dependency.id)
+    ? t.modCompat.depWrongVersion(dependencyName(dependency.id), dependency.wanted ?? '?', dependency.installed)
+    : dependency.wanted && dependency.wanted !== '*'
+      ? t.modCompat.depMissingVersion(dependencyName(dependency.id), dependency.wanted)
+      : t.modCompat.depMissing(dependencyName(dependency.id))
 
 /** What the mod needs, in words: the loader or Minecraft version it is made for, then the mods it misses. */
 export const needsOf = (mod: ModCompat) =>
@@ -46,6 +52,13 @@ export const useModCompatStore = defineStore('modCompat', () => {
   const prompt = ref<ModCompatPrompt | null>(null)
   /** Resource lists reload after dependency downloads, including a partially failed install. */
   const changed = ref(0)
+  const repairing = new Set<string>()
+
+  function repairInProgress(instanceId: string) {
+    if (!repairing.has(instanceId)) return false
+    useTasksStore().toast(t.modCompat.repairInProgress)
+    return true
+  }
 
   async function refresh(instanceId: string) {
     const found = await api.modCompat(instanceId)
@@ -83,17 +96,27 @@ export const useModCompatStore = defineStore('modCompat', () => {
 
   /** Opens the same repair flow from a mod badge or a notification; it never starts the game. */
   async function openDependencies(instanceId: string) {
+    if (repairInProgress(instanceId)) return
+    const affected = (mods: ModCompat[]) => mods.filter((mod) => mod.enabled && mod.dependencies.length)
+    // A badge was already backed by a scan. Open it immediately; the installer rechecks the files.
+    const cached = affected(Object.values(byFile.value[instanceId] ?? {}))
+    if (cached.length) {
+      await ask(instanceId, 'repair', cached)
+      return
+    }
     const mods = await useTasksStore().guard(() => refresh(instanceId))
-    if (!mods) return
-    const affected = mods.filter((mod) => mod.enabled && mod.dependencies.length)
-    if (affected.length) await ask(instanceId, 'repair', affected)
+    if (!mods || repairInProgress(instanceId)) return
+    const missing = affected(mods)
+    if (missing.length) await ask(instanceId, 'repair', missing)
     else useTasksStore().toast(t.modCompat.dependenciesReady, 'ok')
   }
 
   async function downloadDependencies() {
     const current = prompt.value
-    if (!current || current.downloading) return
+    if (!current || current.downloading || repairInProgress(current.instanceId)) return
     const tasks = useTasksStore()
+    const isVisible = () => prompt.value?.answer === current.answer
+    repairing.add(current.instanceId)
     current.downloading = true
     current.message = null
     current.error = null
@@ -101,29 +124,51 @@ export const useModCompatStore = defineStore('modCompat', () => {
       const report = await api.installMissingModDependencies(current.instanceId, current.paths)
       tasks.showBlocked(report.blocked, current.instanceId)
       const added = report.installed.map((mod) => mod.fileName)
-      if (added.length) {
-        useRatscanStore().scanAdded(current.instanceId, added)
-        tasks.toast(t.modCompat.dependenciesInstalled(added.length), 'ok')
-      }
+      if (added.length) useRatscanStore().scanAdded(current.instanceId, added)
       const mods = current.mode === 'add'
         ? await api.modCompatFiles(current.instanceId, current.paths)
         : (await refresh(current.instanceId)).filter((mod) => mod.enabled)
-      // Another question may have replaced this one while the backend was working.
-      if (prompt.value?.answer !== current.answer) return
+      const missing = [...new Set(report.unresolvedDependencies.map(dependencyName))]
+      const ready = !missing.length && !report.blocked.length && !mods.some((mod) => mod.dependencies.length)
+      const message = missing.length
+        ? t.modCompat.dependenciesUnresolved(missing.join(', '))
+        : ready
+          ? t.modCompat.dependenciesReady
+          : t.modCompat.dependenciesStillMissing
+      if (!isVisible()) {
+        const action = !ready && current.mode !== 'add'
+          ? { label: t.modCompat.reviewDependencies, run: () => void openDependencies(current.instanceId) }
+          : undefined
+        tasks.toast(added.length ? `${t.modCompat.dependenciesInstalled(added.length)} ${message}` : message, ready ? 'ok' : 'info', action)
+        return
+      }
       // Keep the caller's array in sync: "skip" / "disable" must act on the remaining problems only.
       current.mods.splice(0, current.mods.length, ...(current.mode === 'repair' ? mods.filter((mod) => mod.dependencies.length) : mods))
-      if (report.unresolvedDependencies.length) {
-        current.message = t.modCompat.dependenciesUnresolved(report.unresolvedDependencies.join(', '))
-      } else if (!current.mods.some((mod) => mod.dependencies.length) && !report.blocked.length) {
-        current.message = t.modCompat.dependenciesReady
+      current.message = added.length ? `${t.modCompat.dependenciesInstalled(added.length)} ${message}` : message
+      // Adding continues automatically, but only as long as the original dialog is still open.
+      if (current.mode === 'add' && !current.mods.length && ready) {
+        if (added.length) tasks.toast(t.modCompat.dependenciesInstalled(added.length), 'ok')
+        current.answer('launch')
       }
-      // Adding continues automatically. A launch still needs an explicit click after repair.
-      if (current.mode === 'add' && !current.mods.length && !report.blocked.length && !report.unresolvedDependencies.length) current.answer('launch')
     } catch (error) {
-      current.error = errorMessage(error)
+      const detail = errorMessage(error)
+      if (isVisible()) current.error = detail
+      else tasks.reportError(error, t.modCompat.downloadFailed)
     } finally {
+      repairing.delete(current.instanceId)
       current.downloading = false
       changed.value++
+    }
+  }
+
+  function closePrompt() {
+    const current = prompt.value
+    if (!current) return
+    prompt.value = null
+    current.answer('cancel')
+    if (current.downloading) {
+      const notice = current.mode === 'launch' ? t.modCompat.backgroundLaunch : current.mode === 'add' ? t.modCompat.backgroundAdd : t.modCompat.backgroundRepair
+      useTasksStore().toast(notice)
     }
   }
 
@@ -132,6 +177,7 @@ export const useModCompatStore = defineStore('modCompat', () => {
    * or null when the user cancels. A failed check adds everything: it is advice.
    */
   async function confirmAdd(instanceId: string, paths: string[]): Promise<string[] | null> {
+    if (repairInProgress(instanceId)) return null
     let mods: ModCompat[]
     try {
       mods = await api.modCompatFiles(instanceId, paths)
@@ -149,6 +195,7 @@ export const useModCompatStore = defineStore('modCompat', () => {
 
   /** Asks what to do when enabled mods declare another version or loader. Resolves to false when the launch is cancelled. */
   async function confirmLaunch(instanceId: string): Promise<boolean> {
+    if (repairInProgress(instanceId)) return false
     let mods: ModCompat[]
     try {
       mods = (await api.modCompat(instanceId)).filter((mod) => mod.enabled)
@@ -167,5 +214,5 @@ export const useModCompatStore = defineStore('modCompat', () => {
     return true
   }
 
-  return { byFile, prompt, changed, refresh, label, hint, confirmLaunch, confirmAdd, openDependencies, downloadDependencies }
+  return { byFile, prompt, changed, refresh, label, hint, confirmLaunch, confirmAdd, openDependencies, downloadDependencies, closePrompt }
 })

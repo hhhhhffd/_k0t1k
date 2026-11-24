@@ -1098,6 +1098,7 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
 
 const pluginContext: PluginMockContext = {
   resourcesFor,
+  emitProgress,
   minecraftVersion: (instanceId) => findInstance(instanceId).components.find((c) => c.uid === COMPONENT_MINECRAFT)?.version ?? '',
 }
 installTestHook(pluginContext)

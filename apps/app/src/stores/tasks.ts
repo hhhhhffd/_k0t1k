@@ -43,10 +43,14 @@ export const useTasksStore = defineStore('tasks', () => {
     try {
       return await action()
     } catch (e) {
-      const message = errorMessage(e)
-      if (!reported.has(message)) toast(message, 'error')
+      reportError(e)
       return undefined
     }
+  }
+
+  function reportError(error: unknown, title?: string) {
+    const message = errorMessage(error)
+    if (!reported.has(message)) toast(title ? `${title}: ${message}` : message, 'error')
   }
 
   function trackPace(e: ProgressEvent) {
@@ -74,9 +78,10 @@ export const useTasksStore = defineStore('tasks', () => {
   }
 
   function handle(e: ProgressEvent) {
+    const previous = tasks.get(e.task)
     tasks.set(e.task, e)
-    if (e.finished || e.error) pace.delete(e.task)
-    else trackPace(e)
+    if (e.finished || e.error || e.stage !== previous?.stage) pace.delete(e.task)
+    if (!e.finished && !e.error) trackPace(e)
     if (e.error) {
       // Stored the way `guard` compares it, so the same error is not toasted twice.
       const message = errorMessage(e.error)
@@ -84,7 +89,12 @@ export const useTasksStore = defineStore('tasks', () => {
       setTimeout(() => reported.delete(message), 10_000)
       toast(`${e.title ?? e.task}: ${message}`, 'error')
     }
-    if (e.finished || e.error) setTimeout(() => tasks.delete(e.task), e.error ? 6000 : 2500)
+    if (e.finished || e.error) {
+      const terminal = tasks.get(e.task)
+      setTimeout(() => {
+        if (tasks.get(e.task) === terminal) tasks.delete(e.task)
+      }, e.error ? 6000 : 2500)
+    }
   }
 
   function showBlocked(files: BlockedFile[], instanceId: string) {
@@ -100,5 +110,5 @@ export const useTasksStore = defineStore('tasks', () => {
     await onProgress(handle)
   }
 
-  return { tasks: list, toasts, blocked, blockedInstanceId, toast, dismiss, guard, showBlocked, etaSecs, init }
+  return { tasks: list, toasts, blocked, blockedInstanceId, toast, dismiss, guard, reportError, showBlocked, etaSecs, init }
 })
