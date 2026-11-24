@@ -48,7 +48,7 @@ pub async fn install_ftb_pack(
             specs.push(ComponentSpec { uid: meta_loader(loader.id).uid().to_owned(), version: loader.version.clone(), dependency_only: false, disabled: false });
         }
         // Resolving also checks that the pack's Minecraft and loader versions exist.
-        let (components, _) = game::resolve(&state.paths, specs.clone()).await?;
+        let (components, _) = game::resolve(&state.paths, &state.http, specs.clone()).await?;
 
         let new = NewInstance {
             name: name.map(|name| name.trim().to_owned()).filter(|name| !name.is_empty()).unwrap_or_else(|| pack.name.clone()),

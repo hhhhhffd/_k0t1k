@@ -18,7 +18,7 @@ pub struct ClientTerms {
 /// Minecraft versions the client supports, from its own release manifest.
 #[tauri::command]
 pub async fn list_client_versions(state: State<'_, AppState>, client: ClientKind) -> CommandResult<Vec<String>> {
-    let online = client.supported_versions(&MetaClient::new(&state.paths, false)).await;
+    let online = client.supported_versions(&MetaClient::with_http(&state.paths, false, state.http.clone())).await;
     // Offline, the manifest of an earlier run still tells which versions were supported.
     Ok(match online {
         Ok(versions) => versions,

@@ -16,7 +16,7 @@ pub fn meta_loader(loader: Loader) -> meta::Loader {
 
 #[tauri::command]
 pub async fn list_minecraft_versions(state: State<'_, AppState>) -> CommandResult<Vec<VersionEntry>> {
-    Ok(MetaClient::new(&state.paths, false).minecraft_versions().await?)
+    Ok(MetaClient::with_http(&state.paths, false, state.http.clone()).minecraft_versions().await?)
 }
 
 #[tauri::command]
@@ -25,5 +25,5 @@ pub async fn list_loader_versions(
     minecraft_version: String,
     loader: Loader,
 ) -> CommandResult<Vec<VersionEntry>> {
-    Ok(MetaClient::new(&state.paths, false).loader_versions(meta_loader(loader), &minecraft_version).await?)
+    Ok(MetaClient::with_http(&state.paths, false, state.http.clone()).loader_versions(meta_loader(loader), &minecraft_version).await?)
 }

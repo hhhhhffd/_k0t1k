@@ -102,7 +102,11 @@ async fn write_cached(path: &Path, bytes: &[u8]) -> Result<()> {
 impl MetaClient {
     /// In `offline` mode only cached files are used and nothing is validated or fetched.
     pub fn new(paths: &Paths, offline: bool) -> Self {
-        Self { http: http_client(), dir: paths.meta_dir(), offline, packages: OnceCell::new() }
+        Self::with_http(paths, offline, http_client())
+    }
+
+    pub fn with_http(paths: &Paths, offline: bool, http: reqwest::Client) -> Self {
+        Self { http, dir: paths.meta_dir(), offline, packages: OnceCell::new() }
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>> {

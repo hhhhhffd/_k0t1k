@@ -25,8 +25,8 @@ pub fn host_java_arch() -> &'static str {
 
 /// Resolves the components through the meta server, falling back to the cached meta when the
 /// network fails. The flag tells whether the meta server was used.
-pub async fn resolve(paths: &Paths, specs: Vec<ComponentSpec>) -> CommandResult<(Vec<ResolvedComponent>, bool)> {
-    match resolve_components(&MetaClient::new(paths, false), specs.clone()).await {
+pub async fn resolve(paths: &Paths, http: &reqwest::Client, specs: Vec<ComponentSpec>) -> CommandResult<(Vec<ResolvedComponent>, bool)> {
+    match resolve_components(&MetaClient::with_http(paths, false, http.clone()), specs.clone()).await {
         Ok(components) => Ok((components, true)),
         Err(online_error) => match resolve_components(&MetaClient::new(paths, true), specs).await {
             Ok(components) => Ok((components, false)),

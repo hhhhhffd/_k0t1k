@@ -53,7 +53,7 @@ const iconSetOptions = computed(() => [
 const route = useRoute()
 const router = useRouter()
 
-const sectionIds = ['java', 'memory', 'jvm', 'window', 'commands', 'behavior', 'sharedFolders', 'appearance', 'storage', 'about'] as const
+const sectionIds = ['java', 'memory', 'jvm', 'window', 'commands', 'network', 'behavior', 'sharedFolders', 'appearance', 'storage', 'about'] as const
 type Section = (typeof sectionIds)[number]
 const sectionIcons = {
   java: Coffee,
@@ -61,6 +61,7 @@ const sectionIcons = {
   jvm: SlidersHorizontal,
   window: AppWindow,
   commands: Terminal,
+  network: Link,
   behavior: Zap,
   sharedFolders: FolderSync,
   appearance: Palette,
@@ -283,6 +284,23 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
       <section v-else-if="section === 'window'" class="card p-4"><WindowFields v-model="s.window" /></section>
 
       <section v-else-if="section === 'commands'" class="card p-4"><CommandFields v-model="s.commands" /></section>
+
+      <section v-else-if="section === 'network'" class="card flex flex-col gap-4 p-4">
+        <label class="flex items-center gap-3">
+          <ToggleSwitch v-model="s.proxy.enabled" :label="t.settings.proxyEnable" />
+          <span class="font-medium">{{ t.settings.proxyEnable }}</span>
+        </label>
+        <label class="flex flex-col gap-1">
+          <span class="font-medium">{{ t.settings.proxyEndpoint }}</span>
+          <input v-model.trim="s.proxy.endpoint" class="input font-mono" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false" />
+          <span class="text-[12px] text-faint">{{ t.settings.proxyHint }}</span>
+        </label>
+        <label class="flex items-start gap-3">
+          <input v-model="s.proxy.passToMinecraft" type="checkbox" :disabled="!s.proxy.enabled" />
+          <span><span class="block font-medium">{{ t.settings.proxyMinecraft }}</span><span class="text-[12px] text-faint">{{ t.settings.proxyMinecraftHint }}</span></span>
+        </label>
+        <p class="text-[12px] text-muted">{{ t.settings.proxyRestart }}</p>
+      </section>
 
       <template v-else-if="section === 'appearance'">
         <section class="card flex flex-col gap-2 p-4">

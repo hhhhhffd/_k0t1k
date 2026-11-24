@@ -165,7 +165,8 @@ impl AppState {
         if let Err(error) = k0t1k_core::auth::protect_stored_tokens(&paths) {
             tracing::warn!("cannot encrypt the stored account tokens: {error}");
         }
-        let http = k0t1k_core::download::http_client();
+        let proxy = k0t1k_core::settings::GlobalSettings::load(&paths)?.proxy;
+        let http = k0t1k_core::download::http_client_with_proxy(&proxy)?;
         let key = CURSEFORGE_API_KEY.filter(|key| !key.is_empty());
         Ok(Self {
             instances: Arc::new(InstanceManager::new(paths.clone())),

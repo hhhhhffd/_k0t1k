@@ -276,6 +276,46 @@ pub struct OnboardingSettings {
     pub instance_tour_done: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProxySettings {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub pass_to_minecraft: bool,
+}
+
+impl ProxySettings {
+    pub fn endpoint(&self) -> Result<Option<reqwest::Url>> {
+        if self.endpoint.is_empty() && !self.enabled {
+            return Ok(None);
+        }
+        let invalid = || Error::Other("Proxy must be an http:// or socks5:// host and port without credentials, path, query or fragment".into());
+        // Reject userinfo even when the username is empty, and reject URL normalization of whitespace.
+        if self.endpoint.trim() != self.endpoint || self.endpoint.contains('@') {
+            return Err(invalid());
+        }
+        let authority = self.endpoint.split_once("://").ok_or_else(invalid)?.1.trim_end_matches('/');
+        let port = authority.rsplit_once(':').and_then(|(_, port)| port.parse::<u16>().ok()).filter(|port| *port != 0).ok_or_else(invalid)?;
+        let url = reqwest::Url::parse(&self.endpoint).map_err(|_| invalid())?;
+        if !matches!(url.scheme(), "http" | "socks5") || url.host_str().is_none() || url.port_or_known_default() != Some(port)
+            || !url.username().is_empty() || url.password().is_some() || !matches!(url.path(), "" | "/")
+            || url.query().is_some() || url.fragment().is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(Some(url))
+    }
+
+    pub fn jvm_args(&self) -> Result<Vec<String>> {
+        if !self.enabled || !self.pass_to_minecraft { return Ok(Vec::new()); }
+        let url = self.endpoint()?.ok_or_else(|| Error::Other("Proxy endpoint is required".into()))?;
+        let host = url.host_str().unwrap();
+        let port = url.port_or_known_default().unwrap();
+        let prefixes: &[&str] = if url.scheme() == "socks5" { &["socksProxy"] } else { &["http.proxy", "https.proxy"] };
+        Ok(prefixes.iter().flat_map(|prefix| [format!("-D{prefix}Host={host}"), format!("-D{prefix}Port={port}")]).collect())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GlobalSettings {
@@ -291,6 +331,7 @@ pub struct GlobalSettings {
     pub discord: DiscordSettings,
     pub overlay: OverlaySettings,
     pub updates: UpdateSettings,
+    pub proxy: ProxySettings,
     pub onboarding: OnboardingSettings,
     /// Folders that new instances (including imported modpacks) share with other instances.
     pub shared_folders_default: BTreeSet<SharedFolder>,
@@ -315,6 +356,7 @@ impl Default for GlobalSettings {
             discord: DiscordSettings::default(),
             overlay: OverlaySettings::default(),
             updates: UpdateSettings::default(),
+            proxy: ProxySettings::default(),
             onboarding: OnboardingSettings::default(),
             shared_folders_default: BTreeSet::from([SharedFolder::Resourcepacks, SharedFolder::Shaderpacks]),
             accounts: Vec::new(),
@@ -359,6 +401,7 @@ impl GlobalSettings {
     }
 
     pub fn save(&self, paths: &Paths) -> Result<()> {
+        self.proxy.endpoint()?;
         write_json_atomic(&paths.settings_file(), self)
     }
 
@@ -456,6 +499,31 @@ fn write_json<T: Serialize>(path: &Path, value: &T, private: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_validation_and_jvm_flags() {
+        assert_eq!(ProxySettings::default().jvm_args().unwrap(), Vec::<String>::new());
+        let mut proxy = ProxySettings { enabled: true, endpoint: "http://127.0.0.1:80".into(), pass_to_minecraft: true };
+        assert_eq!(proxy.jvm_args().unwrap(), ["-Dhttp.proxyHost=127.0.0.1", "-Dhttp.proxyPort=80", "-Dhttps.proxyHost=127.0.0.1", "-Dhttps.proxyPort=80"]);
+        proxy.endpoint = "socks5://127.0.0.1:1080".into();
+        assert_eq!(proxy.jvm_args().unwrap(), ["-DsocksProxyHost=127.0.0.1", "-DsocksProxyPort=1080"]);
+        proxy.pass_to_minecraft = false;
+        assert!(proxy.jvm_args().unwrap().is_empty());
+        for bad in ["", "http://user:pass@localhost:1234", "http://@localhost:1234", "https://localhost:1234", "http://localhost", "socks5://localhost:0", "http://localhost:1234/path", "http://localhost:1234?q=1"] {
+            proxy.endpoint = bad.into();
+            assert!(proxy.endpoint().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn proxy_credentials_are_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let mut settings = GlobalSettings::default();
+        settings.proxy.endpoint = "http://user:password@localhost:8080".into();
+        assert!(settings.save(&paths).is_err());
+        assert!(!paths.settings_file().exists());
+    }
 
     #[test]
     fn defaults_match_prism() {
