@@ -1,14 +1,15 @@
 <script setup lang="ts">
-import { ExternalLink, FolderOpen, Pencil, RefreshCw, X } from '@lucide/vue'
+import { FolderOpen, RefreshCw, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref } from 'vue'
 import * as api from '../api/commands'
 import type { MediaItem } from '../api/types'
 import { t } from '../i18n'
 import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
-import CopyOriginalButton from '../components/CopyOriginalButton.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import MediaActions from '../components/MediaActions.vue'
+import MediaToolbar from '../components/MediaToolbar.vue'
+import ScreenshotEditor from '../components/ScreenshotEditor.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
 import VideoThumbnail from '../components/VideoThumbnail.vue'
 
@@ -21,7 +22,7 @@ const type = ref('all')
 const instance = ref('all')
 const selected = ref<MediaItem | null>(null)
 const preview = ref<MediaItem | null>(null)
-const editing = ref(false)
+const editing = ref<MediaItem | null>(null)
 const previewPanel = ref<HTMLElement | null>(null)
 const typeOptions = computed(() => [
   { value: 'all', label: t.gallery.allTypes },
@@ -36,6 +37,7 @@ const instanceOptions = computed(() => [
 const context = ref<{ item: MediaItem; x: number; y: number } | null>(null)
 function showContext(item: MediaItem, event: MouseEvent | KeyboardEvent) {
   event.preventDefault()
+  if (editing.value) return
   selected.value = item
   const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
   context.value = { item, x: event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0) ? event.clientX : rect.left, y: event instanceof MouseEvent && (event.clientX !== 0 || event.clientY !== 0) ? event.clientY : rect.bottom }
@@ -56,10 +58,12 @@ async function load() {
   finally { loading.value = false }
 }
 function select(item: MediaItem) {
+  if (editing.value) return
   selected.value = item
   if (preview.value && preview.value.path !== item.path) preview.value = item
 }
 async function view(item: MediaItem) {
+  if (editing.value) return
   const wasOpen = !!preview.value
   select(item)
   if (wasOpen) return
@@ -69,10 +73,8 @@ async function view(item: MediaItem) {
 }
 async function edit(item: MediaItem) {
   if (editing.value || item.kind !== 'image') return
-  editing.value = true
-  try {
-    await tasks.guard(async () => { await api.openScreenshotEditor(item); await load() })
-  } finally { editing.value = false }
+  await view(item)
+  editing.value = item
 }
 function openSelected() { if (preview.value) void tasks.guard(() => api.openMedia(preview.value!)) }
 function openShared(source: 'sharedScreenshots' | 'sharedVideos') { void tasks.guard(() => api.openMediaFolder(source)) }
@@ -94,12 +96,11 @@ onMounted(load)
     <div v-if="preview" ref="previewPanel" class="card flex flex-col gap-3 p-3">
       <div class="flex flex-wrap items-center gap-2">
         <span class="min-w-24 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
-        <CopyOriginalButton v-if="preview.kind === 'image'" :item="preview" />
-        <button v-if="api.nativeScreenshotEditorAvailable && preview.kind === 'image'" class="btn" :disabled="editing" @click="edit(preview)"><Pencil :size="15" />{{ t.editor.open }}</button>
-        <button v-if="preview.kind === 'image'" class="btn" @click="openSelected"><ExternalLink :size="15" />{{ t.gallery.open }}</button>
-        <button class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
+        <MediaToolbar v-if="!editing" :item="preview" :shared="preview.instanceId === null" @preview="view(preview)" @edit="edit(preview)" @changed="changed" />
+        <button v-if="!editing" class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
       </div>
-      <img v-if="preview.kind === 'image'" :src="api.fileUrl(preview.path)" :alt="preview.fileName" class="max-h-[65vh] w-full object-contain" />
+      <ScreenshotEditor v-if="editing" :item="editing" inline @close="editing = null" @saved="load" />
+      <img v-else-if="preview.kind === 'image'" :src="api.fileUrl(preview.path)" :alt="preview.fileName" class="max-h-[65vh] w-full object-contain" />
       <VideoPlayer v-else :key="preview.path" :src="api.fileUrl(preview.path)" :title="preview.fileName" @open-external="openSelected" />
     </div>
     <p v-if="loading" class="py-10 text-center text-faint">{{ t.common.loading }}</p>

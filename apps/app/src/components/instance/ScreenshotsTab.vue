@@ -6,11 +6,13 @@ import type { Screenshot } from '../../api/types'
 import { t } from '../../i18n'
 import { useTasksStore } from '../../stores/tasks'
 import { formatBytes, formatRelative } from '../../utils/format'
+import type { ScreenshotImage } from '../../utils/screenshotImage'
 import { useMarquee } from '../../utils/useMarquee'
 import { useViewMode } from '../../utils/useViewMode'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import MarqueeBox from '../MarqueeBox.vue'
 import MediaActions from '../MediaActions.vue'
+import ScreenshotEditor from '../ScreenshotEditor.vue'
 import ViewToggle from '../ViewToggle.vue'
 import ScreenshotViewer from './ScreenshotViewer.vue'
 
@@ -20,7 +22,7 @@ const tasks = useTasksStore()
 const shots = ref<Screenshot[]>([])
 const loading = ref(true)
 const viewing = ref<number | null>(null)
-const editing = ref(false)
+const editing = ref<ScreenshotImage | null>(null)
 const deleting = ref<Screenshot[]>([])
 const view = useViewMode('screenshots', 'tiles')
 const selected = ref(new Set<string>())
@@ -55,6 +57,7 @@ function onShotClick(index: number, e: MouseEvent) {
 }
 let anchor: number | null = null
 function onKey(e: KeyboardEvent) {
+  if (editing.value) return
   if (e.code === 'KeyA' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
     selected.value = new Set(shots.value.map((s) => s.fileName))
@@ -77,13 +80,12 @@ onMounted(load)
 watch(() => props.instanceId, load)
 
 const openFolder = () => tasks.guard(() => api.openScreenshotsFolder(props.instanceId))
-const openShot = (shot: Screenshot) => tasks.guard(() => api.openMedia(mediaRef(shot)))
-async function edit(shot: Screenshot) {
+function edit(shot: Screenshot) {
   if (editing.value) return
-  editing.value = true
-  try {
-    await tasks.guard(async () => { await api.openScreenshotEditor(mediaRef(shot)); await reloadEdited() })
-  } finally { editing.value = false }
+  const index = shots.value.findIndex((item) => item.fileName === shot.fileName)
+  if (index < 0) return
+  viewing.value = index
+  editing.value = mediaRef(shot)
 }
 async function reloadEdited() {
   const name = viewing.value !== null ? shots.value[viewing.value]?.fileName : null
@@ -114,7 +116,7 @@ async function confirmDelete() {
     </p>
     <div class="flex items-center gap-2">
       <span class="mr-auto text-faint">{{ t.shots.count(shots.length) }}</span>
-      <button v-if="api.nativeScreenshotEditorAvailable && selectedShots.length === 1" class="btn" :disabled="editing" @click="edit(selectedShots[0]!)"><Pencil :size="15" />{{ t.editor.open }}</button>
+      <button v-if="api.nativeScreenshotEditorAvailable && selectedShots.length === 1" class="btn" :disabled="!!editing" @click="edit(selectedShots[0]!)"><Pencil :size="15" />{{ t.editor.open }}</button>
       <button v-if="selectedShots.length" class="btn btn-danger" @click="deleting = selectedShots">
         <Trash2 :size="15" />{{ t.common.delete }} ({{ selectedShots.length }})
       </button>
@@ -164,14 +166,19 @@ async function confirmDelete() {
       v-if="viewing !== null"
       :index="viewing"
       :instance-id="instanceId"
-      :editing="editing"
+      :shared="shared"
+      :editing="!!editing"
       @update:index="viewing = $event"
       :shots="shots"
-      @open="openShot"
       @edit="edit"
+      @changed="reloadEdited"
       @delete="deleting = [$event]"
       @close="viewing = null"
-    />
+    >
+      <template #editor>
+        <ScreenshotEditor v-if="editing" :item="editing" inline @close="editing = null" @saved="reloadEdited" />
+      </template>
+    </ScreenshotViewer>
 
     <ConfirmDialog
       v-if="deleting.length"

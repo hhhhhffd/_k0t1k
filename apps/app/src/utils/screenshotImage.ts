@@ -5,7 +5,7 @@ import { t } from '../i18n'
 export type ScreenshotImage = { source: MediaSource; instanceId: string | null; fileName: string; path: string }
 const MAX_PIXELS = 24_000_000
 
-async function loadScreenshotImage(item: ScreenshotImage): Promise<ImageBitmap> {
+export async function loadScreenshotImage(item: ScreenshotImage): Promise<ImageBitmap> {
   // Asset URLs may be cross-origin. Reading over IPC keeps the canvas exportable.
   let blob: Blob
   if (api.isTauri) blob = new Blob([await api.readMediaForEdit(item)])

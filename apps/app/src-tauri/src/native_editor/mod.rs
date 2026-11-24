@@ -1,4 +1,6 @@
+pub mod api;
 mod render;
+pub use api::serve_stdio;
 
 use std::{
     fs::{self, OpenOptions},
@@ -74,6 +76,39 @@ fn load_image(path: &Path) -> Result<RgbaImage, String> {
         .decode()
         .map(|image| image.to_rgba8())
         .map_err(|e| format!("Cannot decode image: {e}"))
+}
+
+fn save_image(path: &Path, image: &RgbaImage) -> Result<PathBuf, String> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let stem: String = stem
+        .chars()
+        .scan(0, |size, ch| {
+            *size += ch.len_utf8();
+            (*size <= 210).then_some(ch)
+        })
+        .collect();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    for number in 1..=10000 {
+        let path = parent.join(format!("{stem}-edited-{number}.png"));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = image.write_to(&mut file, ImageFormat::Png) {
+                    drop(file);
+                    return match fs::remove_file(&path) {
+                        Ok(()) => Err(format!("Cannot save image: {error}")),
+                        Err(cleanup) => Err(format!(
+                            "Cannot save image: {error}; cannot remove partial file {}: {cleanup}",
+                            path.display()
+                        )),
+                    };
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Cannot save image: {error}")),
+        }
+    }
+    Err("No available output filename".into())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -214,36 +249,7 @@ impl Editor {
     }
     fn save(&mut self) -> Result<PathBuf, String> {
         let image = self.rendered.as_ref().ok_or("Image is not ready")?;
-        let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
-        let stem: String = stem
-            .chars()
-            .scan(0, |size, ch| {
-                *size += ch.len_utf8();
-                (*size <= 210).then_some(ch)
-            })
-            .collect();
-        let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
-        for number in 1..=10000 {
-            let path = parent.join(format!("{stem}-edited-{number}.png"));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut file) => {
-                    if let Err(error) = image.write_to(&mut file, ImageFormat::Png) {
-                        drop(file);
-                        return match fs::remove_file(&path) {
-                            Ok(()) => Err(format!("Cannot save image: {error}")),
-                            Err(cleanup) => Err(format!(
-                                "Cannot save image: {error}; cannot remove partial file {}: {cleanup}",
-                                path.display()
-                            )),
-                        };
-                    }
-                    return Ok(path);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(format!("Cannot save image: {error}")),
-            }
-        }
-        Err("No available output filename".into())
+        save_image(&self.path, image)
     }
     fn finish_draft(&mut self) {
         if self.draft.is_empty() {

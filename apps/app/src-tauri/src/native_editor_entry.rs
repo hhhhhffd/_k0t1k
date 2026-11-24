@@ -1,6 +1,6 @@
 //! Standalone editor entry point. It is handled before Tauri or the launcher singleton starts.
 
-use std::ffi::OsString;
+use std::{ffi::OsString, io::Write};
 
 use k0t1k_core::i18n::{set_language, tr};
 use k0t1k_core::instance::InstanceManager;
@@ -14,18 +14,29 @@ use crate::{
     onboarding::PORTABLE_HERE,
 };
 
-pub const EDIT_SCREENSHOT: &str = "--edit-screenshot";
-pub const EDIT_SHARED_SCREENSHOT: &str = "--edit-shared-screenshot";
+const EDIT_SCREENSHOT: &str = "--edit-screenshot";
+const EDIT_SHARED_SCREENSHOT: &str = "--edit-shared-screenshot";
+const SCREENSHOT_EDITOR_API: &str = "--screenshot-editor-api";
+const SHARED_SCREENSHOT_EDITOR_API: &str = "--shared-screenshot-editor-api";
+
+fn uses_stdio(command: &str) -> bool {
+    matches!(
+        command,
+        SCREENSHOT_EDITOR_API | SHARED_SCREENSHOT_EDITOR_API
+    )
+}
 
 struct EditorRequest<'a> {
     instance_id: Option<&'a str>,
     file_name: &'a str,
     portable_here: bool,
+    stdio: bool,
 }
 
 fn request(args: &[OsString]) -> Option<Result<EditorRequest<'_>, &'static str>> {
     let command = args.first()?.to_str()?;
-    if !matches!(command, EDIT_SCREENSHOT | EDIT_SHARED_SCREENSHOT) {
+    let stdio = uses_stdio(command);
+    if !stdio && !matches!(command, EDIT_SCREENSHOT | EDIT_SHARED_SCREENSHOT) {
         return None;
     }
     let mut rest = &args[1..];
@@ -34,11 +45,13 @@ fn request(args: &[OsString]) -> Option<Result<EditorRequest<'_>, &'static str>>
         rest = &rest[..rest.len() - 1];
     }
     let fields = match (command, rest) {
-        (EDIT_SCREENSHOT, [id, name]) => id
+        (EDIT_SCREENSHOT | SCREENSHOT_EDITOR_API, [id, name]) => id
             .to_str()
             .zip(name.to_str())
             .map(|(id, name)| (Some(id), name)),
-        (EDIT_SHARED_SCREENSHOT, [name]) => name.to_str().map(|name| (None, name)),
+        (EDIT_SHARED_SCREENSHOT | SHARED_SCREENSHOT_EDITOR_API, [name]) => {
+            name.to_str().map(|name| (None, name))
+        }
         _ => None,
     };
     Some(
@@ -47,6 +60,7 @@ fn request(args: &[OsString]) -> Option<Result<EditorRequest<'_>, &'static str>>
                 instance_id,
                 file_name,
                 portable_here,
+                stdio,
             })
             .ok_or("expected an instance ID and screenshot name, or a shared screenshot name"),
     )
@@ -58,6 +72,17 @@ pub fn run_if_requested() -> bool {
         return false;
     };
     if let Err(error) = request.map_err(str::to_owned).and_then(open) {
+        if args
+            .first()
+            .and_then(|arg| arg.to_str())
+            .is_some_and(uses_stdio)
+        {
+            let response = serde_json::json!({ "ok": false, "error": error });
+            if let Err(error) = writeln!(std::io::stdout().lock(), "{response}") {
+                eprintln!("cannot return screenshot editor error: {error}");
+            }
+            return true;
+        }
         let caption: Vec<u16> = tr("Screenshot editor", "Редактор скриншотов")
             .encode_utf16()
             .chain([0])
@@ -102,7 +127,11 @@ fn open(request: EditorRequest<'_>) -> Result<(), String> {
     };
     let path = media_file_in(&folder, &shared, source, request.file_name)
         .map_err(|error| error.to_string())?;
-    native_editor::run(path)
+    if request.stdio {
+        native_editor::serve_stdio(path)
+    } else {
+        native_editor::run(path)
+    }
 }
 
 #[cfg(test)]

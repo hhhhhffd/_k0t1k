@@ -1,13 +1,13 @@
 use ab_glyph::FontArc;
-use image::{Rgba, RgbaImage, imageops};
+use image::{imageops, Rgba, RgbaImage};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
 pub(super) struct Point {
     pub x: f32,
     pub y: f32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Deserialize)]
 pub(super) struct Crop {
     pub x: u32,
     pub y: u32,
@@ -15,7 +15,8 @@ pub(super) struct Crop {
     pub height: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(super) enum Tool {
     Arrow,
     Line,
@@ -30,7 +31,7 @@ pub(super) enum Tool {
     Redact,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize)]
 pub(super) struct Mark {
     pub tool: Tool,
     pub points: Vec<Point>,

@@ -470,6 +470,19 @@ export interface MediaItem {
   kind: 'image' | 'video'
 }
 
+/** Screenshot edit coordinates use pixels of the original, not its scaled preview. */
+export interface ScreenshotEditDocument {
+  crop: { x: number; y: number; width: number; height: number }
+  marks: {
+    tool: 'arrow' | 'line' | 'pen' | 'rectangle' | 'ellipse' | 'text' | 'step' | 'highlight' | 'blur' | 'pixelate' | 'redact'
+    points: { x: number; y: number }[]
+    color: [number, number, number, number]
+    width: number
+    text: string
+    step: number
+  }[]
+}
+
 export interface Screenshot {
   fileName: string
   /** Absolute path; pass it to `fileUrl` to get a URL an <img> can load. */

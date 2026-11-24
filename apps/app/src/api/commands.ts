@@ -227,6 +227,7 @@ import type {
   RelocationReport,
   RunSession,
   Screenshot,
+  ScreenshotEditDocument,
   MediaItem,
   SearchPage,
   SearchQuery,
@@ -495,7 +496,12 @@ const editHeaders = (args: object) => {
 }
 export const readMediaForEdit = (item: MediaRef) => call<ArrayBuffer>('read_media_for_edit', mediaArgs(item))
 export const nativeScreenshotEditorAvailable = isTauri && navigator.userAgent.includes('Windows')
-export const openScreenshotEditor = (item: MediaRef) => call<void>('open_screenshot_editor', mediaArgs(item))
+export const previewScreenshotEdit = (item: MediaRef, edit: ScreenshotEditDocument) =>
+  call<ArrayBuffer>('preview_screenshot_edit', { ...mediaArgs(item), edit })
+export const saveScreenshotEdit = (item: MediaRef, edit: ScreenshotEditDocument) =>
+  call<string>('save_screenshot_edit', { ...mediaArgs(item), edit })
+export const copyScreenshotEdit = (item: MediaRef, edit: ScreenshotEditDocument) =>
+  call<void>('copy_screenshot_edit', { ...mediaArgs(item), edit })
 export const copyEditedImage = (image: Uint8Array, width: number, height: number) =>
   callBinary<void>('copy_edited_image', image, editHeaders({ width, height }))
 export const openMedia = (item: MediaRef) => call<void>('open_media', mediaArgs(item))

@@ -1,14 +1,14 @@
 <script setup lang="ts">
-import { ChevronLeft, ChevronRight, ExternalLink, Pencil, Trash2, X } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, X } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted } from 'vue'
 import * as api from '../../api/commands'
 import type { Screenshot } from '../../api/types'
 import { t } from '../../i18n'
 import { formatBytes, formatRelative } from '../../utils/format'
-import CopyOriginalButton from '../CopyOriginalButton.vue'
+import MediaToolbar from '../MediaToolbar.vue'
 
-const props = defineProps<{ shots: Screenshot[]; index: number; instanceId: string; editing: boolean }>()
-const emit = defineEmits<{ close: []; 'update:index': [index: number]; open: [shot: Screenshot]; edit: [shot: Screenshot]; delete: [shot: Screenshot] }>()
+const props = defineProps<{ shots: Screenshot[]; index: number; instanceId: string; editing: boolean; shared: boolean }>()
+const emit = defineEmits<{ close: []; 'update:index': [index: number]; edit: [shot: Screenshot]; delete: [shot: Screenshot]; changed: [] }>()
 
 const shot = computed(() => props.shots[props.index])
 const step = (delta: number) => {
@@ -18,7 +18,7 @@ const step = (delta: number) => {
 
 function onKey(e: KeyboardEvent) {
   // a confirmation dialog on top handles its own keys
-  if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+  if (props.editing || document.querySelector('[role="dialog"][aria-modal="true"], [role="menu"]')) return
   if (e.key === 'Escape') emit('close')
   else if (e.key === 'ArrowLeft') step(-1)
   else if (e.key === 'ArrowRight') step(1)
@@ -38,13 +38,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             {{ index + 1 }} / {{ shots.length }} · {{ formatBytes(shot.size) }} · {{ formatRelative(new Date(shot.modified).toISOString()) }}
           </p>
         </div>
-        <CopyOriginalButton :item="{ source: 'screenshots', instanceId, fileName: shot.fileName, path: shot.path }" />
-        <button v-if="api.nativeScreenshotEditorAvailable" class="btn" :disabled="editing" @click="emit('edit', shot)"><Pencil :size="15" />{{ t.editor.open }}</button>
-        <button class="btn" @click="emit('open', shot)"><ExternalLink :size="15" />{{ t.shots.open }}</button>
-        <button class="btn btn-danger" @click="emit('delete', shot)"><Trash2 :size="15" />{{ t.common.delete }}</button>
-        <button class="btn btn-ghost btn-icon text-white" :aria-label="t.common.closeLabel" @click="emit('close')"><X :size="18" /></button>
+        <MediaToolbar v-if="!editing" :item="{ source: 'screenshots', instanceId, fileName: shot.fileName, path: shot.path }" :shared="shared" @edit="emit('edit', shot)" @changed="emit('changed')" />
+        <button v-if="!editing" class="btn btn-ghost btn-icon text-white" :aria-label="t.common.closeLabel" @click="emit('close')"><X :size="18" /></button>
       </header>
-      <div class="relative flex min-h-0 flex-1 items-center justify-center px-16 pb-6" @mousedown.self="emit('close')">
+      <div v-if="editing" class="min-h-0 flex-1 overflow-auto px-4 pb-4"><slot name="editor" /></div>
+      <div v-else class="relative flex min-h-0 flex-1 items-center justify-center px-16 pb-6" @mousedown.self="emit('close')">
         <img :src="api.fileUrl(shot.path)" :alt="shot.fileName" class="h-full w-full object-contain" />
         <template v-if="shots.length > 1">
           <button class="nav left-3" :aria-label="t.shots.previous" @click="step(-1)"><ChevronLeft :size="26" /></button>

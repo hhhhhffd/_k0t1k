@@ -1,36 +1,44 @@
-# Вызов нативного редактора из оверлея (Windows)
+# Rust API редактора скриншотов (Windows)
 
-Путь редактора — тот же `_k0t1k.exe`. Режим редактора разбирается до запуска Tauri и не использует WebView, локальный HTTP-сервер или запущенное окно лаунчера.
+Галерея и вкладка «Скриншоты» отображают интерфейс в лаунчере. Растровый рендер, экспорт PNG и копирование результата в системный буфер выполняются Rust-командами. Оверлей может использовать тот же движок через стандартный ввод/вывод `_k0t1k.exe`: окно лаунчера и WebView для этого не нужны, порты не открываются.
 
 ```text
-_k0t1k.exe --edit-screenshot <instance-id> <file-name> [--portable-here]
-_k0t1k.exe --edit-shared-screenshot <file-name> [--portable-here]
+_k0t1k.exe --screenshot-editor-api <instance-id> <file-name> [--portable-here]
+_k0t1k.exe --shared-screenshot-editor-api <file-name> [--portable-here]
 ```
 
-Доступны только PNG/JPEG из папки `screenshots` указанной сборки или из общей папки скриншотов. Передаётся имя файла, **не абсолютный путь**. Для общего скриншота, сделанного играющей сборкой с подключённой общей папкой, используйте её обычный `instance-id`: лаунчер сам разрешит ссылку. Сохранение создаёт отдельный PNG рядом со снимком.
+Один процесс обслуживает один PNG/JPEG. Передаётся имя файла, **не абсолютный путь**. Для общей папки, подключённой к сборке, можно использовать её `instance-id`: лаунчер сам проверит ссылку. Процесс читает UTF-8 JSON по одной строке в stdin и отвечает UTF-8 JSON по одной строке в stdout. Закрытие stdin завершает сеанс. При неверном запросе возвращается `{"ok":false,"error":"…"}`. Лимит строки запроса — 1 МиБ.
 
-При запуске игры с оверлеем лаунчер передаёт три JVM-свойства:
+| Запрос | Успешный ответ |
+| --- | --- |
+| `{"op":"info"}` | `{"ok":true,"width":2560,"height":1440}` |
+| `{"op":"preview","edit":{…}}` | `{"ok":true,"pngBase64":"…"}` — PNG с наибольшей стороной не более 1600 px |
+| `{"op":"save","edit":{…}}` | `{"ok":true,"fileName":"…-edited-1.png"}` — полноразмерная копия рядом с оригиналом |
 
-- `k0t1k.screenshotEditor.executable` — полный путь exe;
-- `k0t1k.screenshotEditor.instanceId` — ID сборки;
-- `k0t1k.screenshotEditor.portableHere` — нужно ли передать флаг `--portable-here`.
+Пример `edit`; координаты всегда в пикселях исходника, а не в масштабе предпросмотра:
 
-Из Java передавайте аргументы отдельно, без shell. Пример для уже сохранённого снимка сборки:
-
-```java
-String executable = System.getProperty("k0t1k.screenshotEditor.executable");
-String instance = System.getProperty("k0t1k.screenshotEditor.instanceId");
-if (executable != null && instance != null) {
-    java.util.List<String> args = new java.util.ArrayList<>();
-    args.add(executable);
-    args.add("--edit-screenshot");
-    args.add(instance);
-    args.add(screenshotPath.getFileName().toString());
-    if (Boolean.getBoolean("k0t1k.screenshotEditor.portableHere")) {
-        args.add("--portable-here");
+```json
+{
+  "crop": { "x": 0, "y": 0, "width": 640, "height": 360 },
+  "marks": [
+    {
+      "tool": "arrow",
+      "points": [{ "x": 20, "y": 35 }, { "x": 175, "y": 80 }],
+      "color": [255, 81, 71, 255],
+      "width": 5,
+      "text": "",
+      "step": 0
     }
-    new ProcessBuilder(args).start();
+  ]
 }
 ```
 
-Отдельная кнопка в JVM-оверлее должна вызывать этот контракт. В этом репозитории находится поставляемый JAR, а не исходный код интерфейса оверлея.
+`tool`: `arrow`, `line`, `pen`, `rectangle`, `ellipse`, `text`, `step`, `highlight`, `blur`, `pixelate`, `redact`. Для `text` передайте текст, для `step` — номер. Пустая разметка допустима. Передавайте снимок правок целиком; API не хранит историю и не меняет исходный файл. Буфер обмена доступен из интерфейса лаунчера; API оверлея не меняет буфер автоматически.
+
+При запуске игры с оверлеем лаунчер передаёт JVM-свойства:
+
+- `k0t1k.screenshotEditor.executable` — полный путь exe;
+- `k0t1k.screenshotEditor.instanceId` — ID сборки;
+- `k0t1k.screenshotEditor.portableHere` — нужно ли добавить `--portable-here`.
+
+Передавайте аргументы `ProcessBuilder` отдельными строками, без shell. Пишите запросы с завершением строки и сбросом буфера. Считывайте каждый ответ до отправки следующей команды. В этом репозитории находится поставляемый JAR, а не исходный код интерфейса оверлея; его редактор должен вызывать этот контракт. CLI `--edit-screenshot <id> <name>` остаётся опцией для отдельного нативного окна, а не основным интерфейсом галереи.

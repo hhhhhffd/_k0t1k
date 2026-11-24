@@ -200,7 +200,12 @@ pub fn run() {
             worlds::install_datapack,
             media::list_media,
             media::read_media_for_edit,
-            media::open_screenshot_editor,
+            #[cfg(windows)]
+            native_editor::api::preview_screenshot_edit,
+            #[cfg(windows)]
+            native_editor::api::save_screenshot_edit,
+            #[cfg(windows)]
+            native_editor::api::copy_screenshot_edit,
             media::copy_edited_image,
             media::open_media,
             media::open_media_with,

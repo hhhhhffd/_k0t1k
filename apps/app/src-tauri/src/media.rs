@@ -310,35 +310,6 @@ pub async fn read_media_for_edit(state: State<'_, AppState>, source: MediaSource
     Ok(tauri::ipc::Response::new(bytes))
 }
 
-/// Open the same standalone native editor that the in-game overlay can call.
-#[tauri::command]
-pub async fn open_screenshot_editor(state: State<'_, AppState>, source: MediaSource, instance_id: Option<String>, file_name: String) -> CommandResult<()> {
-    #[cfg(windows)]
-    {
-        use crate::{native_editor_entry::{EDIT_SCREENSHOT, EDIT_SHARED_SCREENSHOT}, onboarding::PORTABLE_HERE};
-        if !source.image() { return Err(AppError::new("only screenshots can be edited")); }
-        media_path(&state, source, instance_id.clone(), file_name.clone()).await?;
-        let exe = std::env::current_exe()?;
-        let mut child = tokio::process::Command::new(&exe);
-        if let Some(parent) = exe.parent() { child.current_dir(parent); }
-        if let Some(id) = instance_id {
-            child.arg(EDIT_SCREENSHOT).arg(id);
-        } else {
-            child.arg(EDIT_SHARED_SCREENSHOT);
-        }
-        child.arg(file_name);
-        if std::env::args_os().any(|arg| arg == PORTABLE_HERE) { child.arg(PORTABLE_HERE); }
-        let status = child.spawn()?.wait().await?;
-        if !status.success() { return Err(AppError::new(format!("the screenshot editor exited with {status}"))); }
-        Ok(())
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (state, source, instance_id, file_name);
-        Err(AppError::new("the native screenshot editor is only available on Windows"))
-    }
-}
-
 #[tauri::command]
 pub async fn copy_edited_image(window: tauri::WebviewWindow, request: Request<'_>) -> CommandResult<()> {
     let size: ImageSize = binary_args(&request)?;
