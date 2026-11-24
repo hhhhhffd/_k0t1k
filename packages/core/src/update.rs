@@ -246,8 +246,9 @@ async fn fetch_signature(client: &reqwest::Client, url: &str) -> Result<String> 
 
 /// Downloads the release executable to `dest` and verifies it: the download must be complete and within
 /// [`MAX_EXE_BYTES`], and the signature must cover this version and the SHA-256 of what was written.
-/// On any failure `dest` is removed, so a file that exists after `Ok` is signed by the release key.
-pub async fn download(client: &reqwest::Client, release: &ReleaseInfo, current: &str, dest: &Path, progress: &ProgressFn) -> Result<()> {
+/// On success, returns the verified SHA-256 so a deferred install can check the file again.
+/// On any failure `dest` is removed.
+pub async fn download(client: &reqwest::Client, release: &ReleaseInfo, current: &str, dest: &Path, progress: &ProgressFn) -> Result<[u8; 32]> {
     let result = download_inner(client, release, current, dest, progress, PUBLIC_KEY, ASSET_URL_PREFIX).await;
     if result.is_err()
         && let Err(error) = tokio::fs::remove_file(dest).await
@@ -258,6 +259,29 @@ pub async fn download(client: &reqwest::Client, release: &ReleaseInfo, current: 
     result
 }
 
+/// Recheck a previously signed download after it has spent time waiting on disk.
+pub fn verify_prepared_download(path: &Path, expected: &[u8; 32]) -> Result<()> {
+    use std::io::Read;
+
+    let metadata = std::fs::symlink_metadata(path).at(path)?;
+    let changed = || Error::Other("the prepared update changed before installation".to_owned());
+    if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_EXE_BYTES {
+        return Err(changed());
+    }
+    let mut file = std::fs::File::open(path).at(path)?.take(MAX_EXE_BYTES + 1);
+    let mut sha = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).at(path)?;
+        if count == 0 { break; }
+        sha.update(&buffer[..count]);
+    }
+    if &<[u8; 32]>::from(sha.finalize()) != expected {
+        return Err(changed());
+    }
+    Ok(())
+}
+
 async fn download_inner(
     client: &reqwest::Client,
     release: &ReleaseInfo,
@@ -266,7 +290,7 @@ async fn download_inner(
     progress: &ProgressFn,
     public_key: &str,
     asset_prefix: &str,
-) -> Result<()> {
+) -> Result<[u8; 32]> {
     // Also guards a caller that did not come through `check`.
     if !is_newer(&release.version, current)? {
         return Err(Error::Other(format!("update {} is not newer than {current}", release.version)));
@@ -310,7 +334,9 @@ async fn download_inner(
     // Flushed to disk before the file can take the exe's place.
     file.sync_all().await.at(dest)?;
     drop(file);
-    verify_with(public_key, &signed_message(&release.version, &hash.finalize()), &signature)
+    let digest = <[u8; 32]>::from(hash.finalize());
+    verify_with(public_key, &signed_message(&release.version, &digest), &signature)?;
+    Ok(digest)
 }
 
 #[cfg(test)]
@@ -533,11 +559,11 @@ mod tests {
         let dest = dir.path().join("_k0t1k.exe.new");
         let result = download_inner(&reqwest::Client::new(), &release, current, &dest, &crate::progress::no_progress(), TEST_KEY, prefix).await;
         let result = match result {
-            Ok(()) => Ok(()),
-            err => {
+            Ok(digest) => verify_prepared_download(&dest, &digest),
+            Err(error) => {
                 // `download` removes the file on failure; do what it does.
                 let _ = std::fs::remove_file(&dest);
-                err
+                Err(error)
             }
         };
         (result, dest.exists())
@@ -559,6 +585,17 @@ mod tests {
             let (result, exists) = try_download(exe, sig, version, current, prefix_ok).await;
             assert!(result.is_err() && !exists, "{version} {current} {prefix_ok}");
         }
+    }
+
+    #[test]
+    fn modified_waiting_update_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("launcher.new");
+        let digest = <[u8; 32]>::from(Sha256::digest(EXE));
+        std::fs::write(&file, EXE).unwrap();
+        verify_prepared_download(&file, &digest).unwrap();
+        std::fs::write(&file, b"k0t1k test exf").unwrap();
+        assert!(verify_prepared_download(&file, &digest).is_err());
     }
 
     /// Live check against the real repository; run by hand: `cargo test -p k0t1k-core live_ -- --ignored --nocapture`.

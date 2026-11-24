@@ -133,6 +133,7 @@ pub struct AppState {
     /// files, and a launch must wait for a background install of its own game instead of racing it.
     pub install_lock: Arc<tokio::sync::Mutex<()>>,
     pub update_activity: Arc<Mutex<std::time::Instant>>,
+    pub update_auto_enabled: Arc<AtomicBool>,
     /// The pending Microsoft sign-in, if any (one at a time).
     pub microsoft_login: Arc<Mutex<Option<MicrosoftLogin>>>,
     /// The last zip made by "compress folder pack", kept here so its bytes never travel to the UI.
@@ -168,7 +169,9 @@ impl AppState {
         if let Err(error) = k0t1k_core::auth::protect_stored_tokens(&paths) {
             tracing::warn!("cannot encrypt the stored account tokens: {error}");
         }
-        let proxy = k0t1k_core::settings::GlobalSettings::load(&paths)?.proxy;
+        let settings = k0t1k_core::settings::GlobalSettings::load(&paths)?;
+        let automatic_updates = settings.updates.check_on_startup;
+        let proxy = settings.proxy;
         let proxy_auth = if proxy.enabled {
             match k0t1k_core::proxy_auth::load(&paths, &proxy) {
                 Ok(auth) => auth,
@@ -195,6 +198,7 @@ impl AppState {
             window_released: Arc::default(),
             install_lock: Arc::default(),
             update_activity: Arc::new(Mutex::new(std::time::Instant::now())),
+            update_auto_enabled: Arc::new(AtomicBool::new(automatic_updates)),
             microsoft_login: Arc::default(),
             compressed_pack: Arc::default(),
             next_pack_token: Arc::new(AtomicU64::new(1)),

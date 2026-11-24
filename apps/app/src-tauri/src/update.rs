@@ -18,7 +18,7 @@ use k0t1k_core::i18n::tr;
 use k0t1k_core::tr_fmt;
 use k0t1k_core::update::{self, UpdateCheck};
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::error::{AppError, CommandResult};
 use crate::events;
@@ -174,8 +174,8 @@ fn ensure_idle(state: &AppState) -> CommandResult<()> {
         || events::active_tasks() > 0;
     if busy {
         Err(AppError::new(tr(
-            "Finish or stop running games and downloads before updating",
-            "Завершите или остановите запущенные игры и загрузки перед обновлением",
+            "Finish active downloads or close games that cannot be recovered before updating",
+            "Перед обновлением завершите загрузки или закройте игры, которые нельзя подхватить после перезапуска",
         )))
     } else {
         Ok(())
@@ -197,12 +197,26 @@ fn inactive_since(last_activity: Instant, now: Instant) -> bool {
     now.saturating_duration_since(last_activity) >= UPDATE_INACTIVITY
 }
 
+fn require_automatic_updates(state: &AppState) -> CommandResult<()> {
+    if !state.update_auto_enabled.load(Ordering::Acquire) {
+        return Err(AppError::new(tr("Automatic updates were turned off", "Автообновление выключено")));
+    }
+    Ok(())
+}
+
+fn can_restart_in_background(app: &AppHandle, state: &AppState) -> CommandResult<bool> {
+    require_automatic_updates(state)?;
+    let focused = app.get_webview_window(crate::window::MAIN)
+        .is_some_and(|window| window.is_focused().unwrap_or(true));
+    let last = *state.update_activity.lock().unwrap_or_else(|p| p.into_inner());
+    Ok(!focused && inactive_since(last, Instant::now()))
+}
+
 /// Wait without blocking new work, then raise the barrier and recheck all conditions.
-async fn prepare_restart(state: &AppState, automatic: bool) -> CommandResult<()> {
+async fn prepare_restart(app: &AppHandle, state: &AppState, automatic: bool) -> CommandResult<()> {
     loop {
         if automatic {
-            let inactive = inactive_since(*state.update_activity.lock().unwrap_or_else(|p| p.into_inner()), Instant::now());
-            if !inactive || ensure_idle(state).is_err() {
+            if !can_restart_in_background(app, state)? || ensure_idle(state).is_err() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
@@ -211,8 +225,8 @@ async fn prepare_restart(state: &AppState, automatic: bool) -> CommandResult<()>
         }
         QUITTING.store(true, Ordering::SeqCst);
         let ready = ensure_idle(state);
-        let inactive = !automatic || inactive_since(*state.update_activity.lock().unwrap_or_else(|p| p.into_inner()), Instant::now());
-        if ready.is_ok() && inactive {
+        let background = !automatic || can_restart_in_background(app, state).unwrap_or(false);
+        if ready.is_ok() && background {
             return Ok(());
         }
         QUITTING.store(false, Ordering::SeqCst);
@@ -266,11 +280,16 @@ pub async fn install_update(app: AppHandle, state: State<'_, AppState>, version:
     if let Some(reason) = install_blocked() {
         return Err(AppError::new(reason));
     }
-    ensure_idle(&state)?;
+    let automatic = automatic.unwrap_or(false);
+    if automatic {
+        require_automatic_updates(&state)?;
+    } else {
+        ensure_idle(&state)?;
+    }
     if INSTALLING.swap(true, Ordering::AcqRel) {
         return Err(AppError::new(tr("The update is already being installed", "Обновление уже устанавливается")));
     }
-    let result = install(&app, &state, &version, automatic.unwrap_or(false)).await;
+    let result = install(&app, &state, &version, automatic).await;
     // After success the process exits; after a failure another attempt may be made.
     QUITTING.store(false, Ordering::SeqCst);
     INSTALLING.store(false, Ordering::Release);
@@ -302,7 +321,7 @@ async fn install(app: &AppHandle, state: &AppState, version: &str, automatic: bo
     #[cfg(target_os = "macos")]
     {
         let prepared = macos::prepare(app, &client, &release, &current_version).await?;
-        prepare_restart(state, automatic).await?;
+        prepare_restart(app, state, automatic).await?;
         tokio::task::spawn_blocking(move || macos::replace_and_restart(prepared)).await??;
         let app = app.clone();
         tokio::task::spawn_blocking(move || crate::window::exit(&app)).await?;
@@ -318,7 +337,7 @@ async fn install_file(app: &AppHandle, state: &AppState, client: &reqwest::Clien
     let (new, old) = (sibling(&exe, ".new"), sibling(&exe, ".old"));
     let title = tr("Launcher update", "Обновление лаунчера");
     let progress = progress_fn(app, update::TASK, title);
-    tracked(app, update::TASK, title, async { update::download(&client, &release, &current_version, &new, &progress).await.map_err(|error| failure(&error)) }).await?;
+    let digest = tracked(app, update::TASK, title, async { update::download(&client, &release, &current_version, &new, &progress).await.map_err(|error| failure(&error)) }).await?;
     // The AppImage must stay executable; the download is created with the default mode.
     #[cfg(unix)]
     {
@@ -326,16 +345,25 @@ async fn install_file(app: &AppHandle, state: &AppState, client: &reqwest::Clien
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
     }
 
-    // From here nothing new may start; the check after the flag sees everything that started before it.
-    let swapped = match prepare_restart(state, automatic).await {
-        Ok(()) => {
-            let paths = (exe.clone(), new.clone(), old.clone());
-            tokio::task::spawn_blocking(move || swap_files(&paths.0, &paths.1, &paths.2)).await?.map_err(|failure| {
-                if failure.restored { AppError::from(failure.error) } else { manual_recovery(&exe, &old, &failure.error) }
-            })
+    let swapped = async {
+        loop {
+            prepare_restart(app, state, automatic).await?;
+            let (exe, new, old, app, state) = (exe.clone(), new.clone(), old.clone(), app.clone(), state.clone());
+            let applied = tokio::task::spawn_blocking(move || -> CommandResult<bool> {
+                update::verify_prepared_download(&new, &digest).map_err(|error| failure(&error))?;
+                // A click can arrive while the verified file is on disk or while this worker is queued.
+                if automatic && (!can_restart_in_background(&app, &state)? || ensure_idle(&state).is_err()) {
+                    return Ok(false);
+                }
+                swap_files(&exe, &new, &old).map_err(|failure| {
+                    if failure.restored { AppError::from(failure.error) } else { manual_recovery(&exe, &old, &failure.error) }
+                })?;
+                Ok(true)
+            }).await??;
+            if applied { return Ok(()); }
+            QUITTING.store(false, Ordering::SeqCst);
         }
-        Err(error) => Err(error),
-    };
+    }.await;
     if let Err(error) = swapped {
         // Without a restored exe `.new` is the only other copy, so it is kept.
         if !exe.exists() {

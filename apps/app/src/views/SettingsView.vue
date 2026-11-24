@@ -212,10 +212,7 @@ const updateSummary = computed(() => {
   if (status.delayed) return t.update.delayed
   return status.status === 'upToDate' ? t.update.upToDate : t.update.unavailable
 })
-const updateBlockedReason = computed(() => {
-  if (update.gameRunning) return t.update.afterGame
-  return update.status?.installBlocked ?? ''
-})
+const updateBlockedReason = computed(() => update.status?.installBlocked ?? '')
 
 onMounted(async () => {
   // manual "Check now" only when the startup check is off

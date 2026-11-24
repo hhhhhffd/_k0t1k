@@ -32,8 +32,7 @@ export const useUpdateStore = defineStore('update', () => {
   const pendingVersion = ref<string | null>(null)
 
   const release = computed(() => (status.value?.status === 'available' ? status.value.release : null))
-  const gameRunning = computed(() => instances.instances.some((i) => instances.stateOf(i.id) !== 'stopped'))
-  const readyForAutomaticUpdate = computed(() => instances.loaded && !checking.value && !installing.value && !gameRunning.value
+  const readyForAutomaticUpdate = computed(() => instances.loaded && !checking.value && !installing.value
     && settings.settings?.updates.checkOnStartup && !status.value?.installBlocked
     && !tasks.tasks.some((task) => !task.finished && !task.error))
 
@@ -57,17 +56,18 @@ export const useUpdateStore = defineStore('update', () => {
     plugins.reload().catch((e: unknown) => console.warn('cannot reload the plugin list', e))
   }
 
-  async function install(notify = false) {
+  async function install(automatic = false) {
     const version = release.value?.version
-    if (!version || installing.value || gameRunning.value || status.value?.installBlocked) return
+    if (!version || installing.value || status.value?.installBlocked) return
     pendingVersion.value = null
     installing.value = true
     error.value = ''
     try {
-      await installUpdate(version)
+      await installUpdate(version, automatic)
     } catch (e) {
+      if (automatic && !settings.settings?.updates.checkOnStartup) return
       error.value = errorMessage(e)
-      if (notify) tasks.reportError(e)
+      if (automatic) tasks.reportError(e)
     } finally {
       installing.value = false
     }
@@ -82,5 +82,5 @@ export const useUpdateStore = defineStore('update', () => {
     }
   })
 
-  return { status, checking, installing, error, release, gameRunning, check, install }
+  return { status, checking, installing, error, release, check, install }
 })

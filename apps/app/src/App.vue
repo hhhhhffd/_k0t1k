@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
-import { RouterView } from 'vue-router'
-import { getOnboarding, getRelocationReport } from './api/commands'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterView, useRoute, useRouter } from 'vue-router'
+import { getOnboarding, getRelocationReport, noteUpdateActivity } from './api/commands'
 import type { OnboardingInfo, RelocationReport } from './api/types'
 import BlockedFilesDialog from './components/BlockedFilesDialog.vue'
 import CrashDialog from './components/CrashDialog.vue'
@@ -32,6 +32,47 @@ const tasks = useTasksStore()
 const layout = useLayoutStore()
 const update = useUpdateStore()
 const customization = useCustomizationStore()
+const route = useRoute()
+const router = useRouter()
+const LAST_VIEW = 'k0t1k.lastView'
+const viewReady = ref(false)
+
+// Persist only the page and its in-app tab/hash, not link queries or forms.
+function saveView() {
+  if (!viewReady.value || !route.name) return
+  try { localStorage.setItem(LAST_VIEW, route.path + route.hash) }
+  catch (error) { console.warn('cannot remember the last launcher view', error) }
+}
+watch(() => route.fullPath, saveView)
+
+async function restoreView() {
+  try {
+    if (route.fullPath === '/' && !welcome.value && instances.loaded) {
+      const saved = localStorage.getItem(LAST_VIEW)
+      if (saved?.startsWith('/') && !saved.startsWith('//')) {
+        const target = router.resolve(saved)
+        if (target.name && (target.name !== 'instance' || instances.byId(String(target.params.id)))) {
+          await router.replace(target.path + target.hash)
+        }
+      }
+    }
+  } catch (error) { console.warn('cannot restore the last launcher view', error) }
+  viewReady.value = true
+  saveView()
+}
+
+const activityEvents = ['pointerdown', 'keydown', 'wheel', 'input', 'focus'] as const
+let lastActivitySent = -Infinity
+function noteActivity() {
+  const now = performance.now()
+  if (now - lastActivitySent < 750) return
+  lastActivitySent = now
+  void noteUpdateActivity().catch((error: unknown) => console.warn('cannot report launcher activity', error))
+}
+
+onBeforeUnmount(() => {
+  for (const name of activityEvents) window.removeEventListener(name, noteActivity, true)
+})
 
 // `undefined` until the backend has said whether the launcher still has to ask where to live
 const onboarding = ref<OnboardingInfo | null | undefined>(undefined)
@@ -40,6 +81,8 @@ const relocationReport = ref<RelocationReport | null>(null)
 const welcome = ref(false)
 
 onMounted(async () => {
+  for (const name of activityEvents) window.addEventListener(name, noteActivity, { capture: true, passive: true })
+  noteActivity()
   // tasks first so no progress event emitted during startup is missed
   await tasks.init()
   const pending = (await tasks.guard(getOnboarding)) ?? null
@@ -52,6 +95,7 @@ onMounted(async () => {
   await customization.refresh()
   const loaded = settings.settings
   welcome.value = !!loaded && !loaded.onboarding.welcomeDone && !loaded.accounts.length && !instances.instances.length
+  await restoreView()
   // only now: showing the library first would flash it (and start its requests) before the welcome replaces it
   onboarding.value = null
   if (settings.settings?.updates.checkOnStartup) void update.check(true, true, true)

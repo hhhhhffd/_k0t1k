@@ -44,6 +44,7 @@ pub async fn get_settings(state: State<'_, AppState>) -> CommandResult<GlobalSet
 pub async fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: GlobalSettings) -> CommandResult<()> {
     let paths = state.paths.clone();
     let language = settings.ui.language;
+    let automatic_updates = settings.updates.check_on_startup;
     blocking(move || {
         settings.ui.validate()?;
         GlobalSettings::update(&paths, |current| {
@@ -62,6 +63,7 @@ pub async fn save_settings(app: AppHandle, state: State<'_, AppState>, settings:
         .map(|_| ())
     })
     .await?;
+    state.update_auto_enabled.store(automatic_updates, std::sync::atomic::Ordering::Release);
     // The tray menu is built from translated labels, so it follows the language change.
     set_language(language);
     tray::refresh(&app);

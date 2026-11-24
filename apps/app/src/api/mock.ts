@@ -708,6 +708,7 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       if (mode === null) return { ...base, status: 'upToDate' } satisfies UpdateStatus
       return { ...base, status: 'available', release: { version: '0.2.0', notesUrl: 'https://github.com/hhhhhffd/_k0t1k/releases/tag/v0.2.0' } } satisfies UpdateStatus
     }
+    case 'note_update_activity': return undefined
     case 'install_update': await sleep(1500); throw new Error('mock: restart is not available in the browser')
     case 'set_data_dir': dataDir = (a.path as string | null) ?? '%APPDATA%\\_k0t1k'; return true
     case 'open_data_dir': return undefined
