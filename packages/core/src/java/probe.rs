@@ -38,6 +38,7 @@ pub struct JavaInstall {
 #[derive(Debug, PartialEq, Eq)]
 struct ProbeOutput {
     version: String,
+    runtime_version: Option<String>,
     vendor: String,
     arch: String,
 }
@@ -46,6 +47,11 @@ struct ProbeOutput {
 /// On Windows `javaw.exe` is probed through the `java.exe` next to it, because
 /// `javaw` has no console to print to.
 pub async fn probe(java: &Path) -> Result<JavaInstall> {
+    Ok(probe_runtime(java).await?.0)
+}
+
+/// Managed runtime comparisons also need the update and build numbers ignored by `JavaVersion`.
+pub(super) async fn probe_runtime(java: &Path) -> Result<(JavaInstall, String)> {
     let runner = console_executable(java);
     let mut command = Command::new(&runner);
     command
@@ -79,14 +85,14 @@ pub async fn probe(java: &Path) -> Result<JavaInstall> {
     let parsed = parse_properties(&text).ok_or_else(|| failed("output has no java.version/os.arch".to_owned()))?;
     let version: JavaVersion = parsed.version.parse()?;
 
-    Ok(JavaInstall {
+    Ok((JavaInstall {
         path: java.to_owned(),
         major: version.major,
         version,
         is_64bit: is_64bit_arch(&parsed.arch),
         arch: parsed.arch,
         vendor: parsed.vendor,
-    })
+    }, parsed.runtime_version.unwrap_or(parsed.version)))
 }
 
 fn console_executable(java: &Path) -> PathBuf {
@@ -106,16 +112,16 @@ fn is_64bit_arch(arch: &str) -> bool {
     )
 }
 
-/// Pick the three properties out of the `Property settings:` block (`    key = value` lines).
-/// A missing vendor is tolerated; version and arch are required.
+/// Read the `Property settings:` block; only `java.version` and `os.arch` are required.
 fn parse_properties(text: &str) -> Option<ProbeOutput> {
-    let (mut version, mut vendor, mut arch) = (None, None, None);
+    let (mut version, mut runtime_version, mut vendor, mut arch) = (None, None, None, None);
     for line in text.lines() {
         let Some((key, value)) = line.trim().split_once(" = ") else {
             continue;
         };
         match key {
             "java.version" => version = Some(value.trim().to_owned()),
+            "java.runtime.version" => runtime_version = Some(value.trim().to_owned()),
             "java.vendor" => vendor = Some(value.trim().to_owned()),
             "os.arch" => arch = Some(value.trim().to_owned()),
             _ => {}
@@ -123,6 +129,7 @@ fn parse_properties(text: &str) -> Option<ProbeOutput> {
     }
     Some(ProbeOutput {
         version: version?,
+        runtime_version,
         vendor: vendor.unwrap_or_default(),
         arch: arch?,
     })
@@ -154,6 +161,7 @@ OpenJDK Runtime Environment Microsoft-11369603 (build 21.0.7+6-LTS)
             parse_properties(SAMPLE),
             Some(ProbeOutput {
                 version: "21.0.7".to_owned(),
+                runtime_version: None,
                 vendor: "Microsoft".to_owned(),
                 arch: "amd64".to_owned(),
             })

@@ -58,11 +58,13 @@ fn candidate_executables(paths: &Paths) -> Vec<PathBuf> {
         candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(exe)));
     }
 
-    // Managed runtimes: java/<component>/...
+    // Managed runtimes: java/<component>/..., plus the current published update.
     if let Ok(entries) = std::fs::read_dir(paths.java_dir()) {
         for entry in entries.flatten() {
-            // Dot-directories hold staging data of unfinished installs.
             if !entry.file_name().to_string_lossy().starts_with('.') {
+                if let Some(component) = entry.file_name().to_str() {
+                    candidates.extend(super::runtime::managed_java_path(paths, component));
+                }
                 candidates.extend(executables_in(&entry.path()));
             }
         }
@@ -140,7 +142,8 @@ fn find_bin_executables(root: &Path, depth: usize, found: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
-        if entry.path().is_dir() {
+        // Managed releases are only selected through their published pointer.
+        if entry.file_name() != ".releases" && entry.path().is_dir() {
             find_bin_executables(&entry.path(), depth - 1, found);
         }
     }

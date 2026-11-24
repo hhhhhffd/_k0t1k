@@ -32,9 +32,8 @@ pub fn required_component<'a>(required_majors: &[u32], component: Option<&'a str
 
 /// Choose the Java for a launch, in this order:
 /// 1. the explicit path from the settings (it must work; no silent fallback),
-/// 2. the managed runtime for `component`,
-/// 3. a fresh download of the runtime when `auto_download` is on (and a component is known),
-/// 4. otherwise a detected install whose major is in `required_majors`.
+/// 2. the managed runtime for `component`, updated when `auto_download` is on,
+/// 3. otherwise a detected install whose major is in `required_majors`.
 ///
 /// A system Java is deliberately not preferred over the download, so the launcher stays self-contained.
 ///
@@ -65,29 +64,26 @@ pub async fn ensure_java(
     };
     let component = required_component(required_majors, component);
 
-    if let Some(component) = component
-        && let Some(path) = managed_java_path(paths, component)
-    {
-        match probe(&path).await {
-            Ok(install) => return Ok(install),
-            Err(error) => tracing::warn!("managed Java {component} is broken, looking elsewhere: {error}"),
+    let mut download_error = None;
+    if let Some(component) = component {
+        match runtime::select_runtime(paths, client, component, majors, settings.auto_download, progress).await {
+            Ok(Some(install)) => return Ok(install),
+            Ok(None) => {}
+            Err(error) => download_error = Some(format!("could not prepare Java {component}: {error}")),
         }
     }
 
-    if settings.auto_download
-        && let Some(component) = component
-    {
-        let path = install_runtime(paths, client, component, progress).await?;
-        return probe(&path).await;
+    if let Some(error) = &download_error {
+        tracing::warn!("{error}, looking elsewhere");
     }
-
     detect_java(paths)
         .await
         .into_iter()
         .find(|install| majors.contains(&install.major))
         .ok_or_else(|| {
+            let detail = download_error.unwrap_or_else(|| "automatic download is unavailable".to_owned());
             Error::Other(format!(
-                "no installed Java matches the required major version(s) {majors:?} and automatic download is unavailable"
+                "no installed Java matches the required major version(s) {majors:?}: {detail}"
             ))
         })
 }
@@ -152,6 +148,20 @@ mod tests {
         let chosen = ensure(&paths, &[21], Some("java-runtime-delta"), &offline()).await.unwrap();
         assert_eq!(chosen.major, 21);
         assert!(chosen.path.starts_with(paths.java_dir()));
+    }
+
+    #[tokio::test]
+    async fn broken_managed_install_falls_back_even_with_download_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let broken = paths.java_dir().join("java-runtime-delta/bin/java");
+        write_fake_java(&broken, "not-a-version");
+        let fallback = paths.java_dir().join("other/bin/java");
+        write_fake_java(&fallback, "21.999.0"); // Keep the fixture ahead of any real Java 21.
+        let client = reqwest::Client::builder()
+            .proxy(reqwest::Proxy::all("http://127.0.0.1:0").unwrap()).build().unwrap();
+        let chosen = ensure_java(&paths, &client, &[21], Some("java-runtime-delta"), &JavaSettings::default(), &no_progress()).await.unwrap();
+        assert_eq!(chosen.path, fallback);
     }
 
     #[tokio::test]
