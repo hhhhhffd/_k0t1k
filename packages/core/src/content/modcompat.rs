@@ -48,6 +48,9 @@ pub(super) const PLATFORM_IDS: [&str; 13] = [
 pub struct Provided {
     pub id: String,
     pub version: Option<String>,
+    /// A jar bundled inside this file, rather than a standalone mod or one of its aliases.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nested: bool,
 }
 
 /// A required dependency. `versions` holds alternatives (any may match); empty means any version.
@@ -582,13 +585,13 @@ fn plain_id(id: &str) -> &str {
 /// The mod's own id and its `provides` (strings, or Quilt's `{id, version}`), which share its version unless they state one.
 fn own_ids(id: &Value, version: &Value, provides: &Value) -> Vec<Provided> {
     let version = version.as_str().map(str::to_owned);
-    let mut ids: Vec<Provided> = id.as_str().into_iter().map(|id| Provided { id: plain_id(id).to_owned(), version: version.clone() }).collect();
+    let mut ids: Vec<Provided> = id.as_str().into_iter().map(|id| Provided { id: plain_id(id).to_owned(), version: version.clone(), nested: false }).collect();
     for provided in provides.as_array().into_iter().flatten() {
         match provided {
-            Value::String(id) => ids.push(Provided { id: plain_id(id).to_owned(), version: version.clone() }),
+            Value::String(id) => ids.push(Provided { id: plain_id(id).to_owned(), version: version.clone(), nested: false }),
             Value::Object(_) => {
                 if let Some(id) = provided["id"].as_str() {
-                    ids.push(Provided { id: plain_id(id).to_owned(), version: provided["version"].as_str().map(str::to_owned).or_else(|| version.clone()) });
+                    ids.push(Provided { id: plain_id(id).to_owned(), version: provided["version"].as_str().map(str::to_owned).or_else(|| version.clone()), nested: false });
                 }
             }
             _ => {}
@@ -610,7 +613,10 @@ fn nested_provides<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, files: Vec<
             None => Ok(Vec::new()),
         });
         match nested {
-            Ok(descriptors) => provided.extend(descriptors.into_iter().flat_map(|descriptor| descriptor.provides)),
+            Ok(descriptors) => provided.extend(descriptors.into_iter().flat_map(|descriptor| descriptor.provides).map(|mut module| {
+                module.nested = true;
+                module
+            })),
             Err(error) => tracing::warn!("cannot read the nested jar {file}: {error}"),
         }
     }
@@ -649,7 +655,7 @@ fn mods_toml_descriptor(bytes: &[u8], loader: Loader) -> Result<Descriptor> {
         .flatten()
         .filter_map(|entry| {
             let id = entry.get("modId")?.as_str()?;
-            Some(Provided { id: id.to_owned(), version: entry.get("version").and_then(|value| value.as_str()).map(str::to_owned) })
+            Some(Provided { id: id.to_owned(), version: entry.get("version").and_then(|value| value.as_str()).map(str::to_owned), nested: false })
         })
         .collect();
     let mut minecraft = Vec::new();

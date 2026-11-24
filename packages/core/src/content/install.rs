@@ -191,6 +191,9 @@ pub async fn install_version(
 
 // Local mod IDs are not catalog project IDs. Catalog results are only candidates until their
 // downloaded descriptors prove that they satisfy every parent's requirements.
+const FABRIC_API_PROJECT: &str = "P7dR8mSH";
+const LOCAL_DEPENDENCY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+const DEPENDENCY_DOWNLOAD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(25);
 const MAX_LOCAL_DEPENDENCY_INSTALLS: usize = 24;
 const MAX_LOCAL_DEPENDENCY_DOWNLOADS: usize = 48;
 const MAX_LOCAL_DEPENDENCY_LOOKUPS: usize = 32;
@@ -208,8 +211,10 @@ struct DependencyJar {
 struct ModDependencyState {
     jars: Vec<DependencyJar>,
     requirements: ModRequirements,
-    /// Includes disabled and other-loader providers: never install a duplicate beside them.
+    /// Includes disabled and other-loader providers: do not repair those IDs by replacing them.
     protected: HashSet<String>,
+    /// Providers that cannot coexist with a bundled Fabric module of the same ID.
+    exclusive: HashSet<String>,
     missing: Vec<String>,
 }
 
@@ -286,20 +291,22 @@ async fn scan_mod_dependencies(
 fn dependency_state_of(jars: Vec<DependencyJar>, loader: Loader) -> ModDependencyState {
     let mut requirements: ModRequirements = BTreeMap::new();
     let mut protected = HashSet::new();
+    let mut exclusive = HashSet::new();
     let mut providers: HashMap<String, Vec<Provided>> = HashMap::new();
     for jar in &jars {
-        protected.extend(
-            jar.descriptors
-                .iter()
-                .flat_map(|descriptor| &descriptor.provides)
-                .map(|provided| provided.id.to_ascii_lowercase()),
-        );
-        if !jar.enabled {
-            continue;
+        let active = jar.enabled.then(|| dependency_descriptor(&jar.descriptors, loader)).flatten();
+        for descriptor in &jar.descriptors {
+            let active_fabric = descriptor.loader == Loader::Fabric
+                && active.is_some_and(|active| std::ptr::eq(active, descriptor));
+            for provided in &descriptor.provides {
+                let id = provided.id.to_ascii_lowercase();
+                protected.insert(id.clone());
+                if !active_fabric || !provided.nested {
+                    exclusive.insert(id);
+                }
+            }
         }
-        let Some(descriptor) = dependency_descriptor(&jar.descriptors, loader) else {
-            continue;
-        };
+        let Some(descriptor) = active else { continue };
         for provided in &descriptor.provides {
             providers
                 .entry(provided.id.to_ascii_lowercase())
@@ -331,6 +338,7 @@ fn dependency_state_of(jars: Vec<DependencyJar>, loader: Loader) -> ModDependenc
         jars,
         requirements,
         protected,
+        exclusive,
         missing,
     }
 }
@@ -360,7 +368,10 @@ fn valid_dependency_candidate(
         .any(|provided| provided.id.eq_ignore_ascii_case(id))
         && descriptor.provides.iter().all(|provided| {
             let provided_id = provided.id.to_ascii_lowercase();
-            !state.protected.contains(&provided_id)
+            // Fabric Loader resolves competing bundled module versions itself. Standalone,
+            // disabled, and incompatible mods must still never be replaced or shadowed.
+            (!state.protected.contains(&provided_id)
+                || descriptor.loader == Loader::Fabric && provided.nested && !state.exclusive.contains(&provided_id))
                 && state
                     .requirements
                     .get(&provided_id)
@@ -507,6 +518,20 @@ pub async fn install_missing_mod_dependencies(
     incoming: &[PathBuf],
     progress: &ProgressFn,
 ) -> Result<InstallReport> {
+    tokio::time::timeout(LOCAL_DEPENDENCY_TIMEOUT, repair_dependencies(clients, ctx, incoming, progress))
+        .await
+        .map_err(|_| Error::Other(crate::i18n::tr(
+            "Dependency installation timed out. Check your connection or install the missing mods from the catalog.",
+            "Не удалось закончить установку зависимостей вовремя. Проверьте сеть или установите недостающие моды через каталог.",
+        ).to_owned()))?
+}
+
+async fn repair_dependencies(
+    clients: &Clients,
+    ctx: &InstallContext,
+    incoming: &[PathBuf],
+    progress: &ProgressFn,
+) -> Result<InstallReport> {
     let mut report = InstallReport::default();
     let Some(loader) = ctx.loaders.first().copied() else {
         report
@@ -629,12 +654,17 @@ pub async fn install_missing_mod_dependencies(
                 let path = staging.0.join("candidate.jar");
                 progress(ProgressEvent {
                     task: format!("dependency:{id}"),
-                    stage: crate::i18n::tr("Downloading dependency candidate", "Скачивание кандидата зависимости").to_owned(),
+                    stage: crate::tr_fmt!("Downloading dependency: {name}", "Скачивание зависимости: {name}"),
                     done: 0,
                     total: 0,
                 });
                 downloads += 1;
-                download_checked(&clients.http, url, &path, Some(&checksum)).await?;
+                tokio::time::timeout(DEPENDENCY_DOWNLOAD_TIMEOUT, download_checked(&clients.http, url, &path, Some(&checksum)))
+                    .await
+                    .map_err(|_| Error::Other(crate::tr_fmt!(
+                        "Download timed out: {name}. Check your connection and try again.",
+                        "Не удалось скачать {name} вовремя. Проверьте сеть и повторите попытку.",
+                    )))??;
                 progress(ProgressEvent {
                     task: format!("dependency:{id}"),
                     stage: crate::i18n::tr("Checking downloaded dependency", "Проверка скачанной зависимости").to_owned(),
@@ -726,15 +756,17 @@ async fn local_dependency_candidates(
             pins.insert(version.clone());
         }
     }
-    let pins = projects.clone();
-    let mut project_ids: Vec<_> = projects
-        .into_keys()
-        .take(MAX_LOCAL_DEPENDENCY_PROJECTS / 2)
-        .collect();
-    project_ids.extend(dependency_aliases(id));
-    let search = clients
-        .modrinth
-        .search(&super::SearchQuery {
+    let pins = projects;
+    // These IDs explicitly name Fabric API. Do not download unrelated search results or
+    // other dependencies of the parent mods just because their releases are newer.
+    let exact_projects = matches!(id, "fabric" | "fabric-api" | "fabric_api")
+        .then(|| candidate_ids(ctx, Platform::Modrinth, FABRIC_API_PROJECT));
+    let mut project_ids = if let Some(exact) = &exact_projects {
+        exact.clone()
+    } else {
+        let mut ids: Vec<_> = pins.keys().take(MAX_LOCAL_DEPENDENCY_PROJECTS / 2).cloned().collect();
+        ids.extend(dependency_aliases(id));
+        let search = clients.modrinth.search(&super::SearchQuery {
             query: id.replace('_', "-"),
             kind: ResourceKind::Mod,
             game_version: Some(ctx.game_version.clone()),
@@ -743,9 +775,10 @@ async fn local_dependency_candidates(
             sort: super::SearchSort::Relevance,
             offset: 0,
             limit: 4,
-        })
-        .await?;
-    project_ids.extend(search.hits.into_iter().map(|hit| hit.project_id));
+        }).await?;
+        ids.extend(search.hits.into_iter().map(|hit| hit.project_id));
+        ids
+    };
     let mut seen = HashSet::new();
     // A parent's catalog project is not a dependency, even if a newer release renamed its mod ID.
     let parent_projects: HashSet<_> = parents
@@ -755,6 +788,10 @@ async fn local_dependency_candidates(
     project_ids.retain(|project| {
         !parent_projects.contains(project.as_str()) && seen.insert(project.clone())
     });
+    let candidate_rank = |version: &ProjectVersion| exact_projects.as_ref().and_then(|projects| {
+        projects.iter().position(|id| id == &version.project_id)
+    });
+    let minecraft = ctx.game_version.replace(" Pre-Release ", "-pre").replace(' ', "-");
     let mut candidates = Vec::new();
     // Only read-only catalog requests are concurrent. Dropping the stream cancels outstanding
     // requests, and buffered preserves the original project and error ordering.
@@ -790,12 +827,8 @@ async fn local_dependency_candidates(
         version_cache.insert(project, versions.clone());
         versions.retain(|version| {
             !parent_projects.contains(version.project_id.as_str())
-                && version.game_versions.iter().any(|game| {
-                    game == &ctx
-                        .game_version
-                        .replace(" Pre-Release ", "-pre")
-                        .replace(' ', "-")
-                })
+                && (exact_projects.is_none() || candidate_rank(version).is_some())
+                && version.game_versions.contains(&minecraft)
                 && version
                     .loaders
                     .iter()
@@ -807,7 +840,8 @@ async fn local_dependency_candidates(
         versions.sort_by(|a, b| b.published.cmp(&a.published).then_with(|| a.id.cmp(&b.id)));
         candidates.extend(versions.into_iter().take(MAX_LOCAL_DEPENDENCY_VERSIONS));
     }
-    candidates.sort_by(|a, b| b.published.cmp(&a.published).then_with(|| a.id.cmp(&b.id)));
+    candidates.sort_by(|a, b| candidate_rank(a).cmp(&candidate_rank(b))
+        .then_with(|| b.published.cmp(&a.published)).then_with(|| a.id.cmp(&b.id)));
     let mut seen = HashSet::new();
     candidates.retain(|version| seen.insert(version.id.clone()));
     Ok(candidates)
@@ -1533,7 +1567,7 @@ mod tests {
         for stage in [
             crate::i18n::tr("Checking dependency files", "Проверка файлов зависимостей"),
             crate::i18n::tr("Searching for dependencies", "Поиск зависимостей"),
-            crate::i18n::tr("Downloading dependency candidate", "Скачивание кандидата зависимости"),
+            &crate::tr_fmt!("Downloading dependency: {}", "Скачивание зависимости: {}", "old-compatible.jar"),
             crate::i18n::tr("Checking downloaded dependency", "Проверка скачанной зависимости"),
             crate::i18n::tr("Final dependency check", "Итоговая проверка зависимостей"),
         ] {
@@ -1573,6 +1607,48 @@ mod tests {
                 .to_string_lossy()
                 .starts_with(".mod-dependency-")
         }));
+    }
+
+    #[tokio::test]
+    async fn fabric_api_repairs_even_when_mod_menu_bundles_matching_modules() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let mut ctx = ctx(&[Loader::Fabric]);
+        ctx.game_dir = dir.path().join("game");
+        let old_module = jar_bytes(&[("fabric.mod.json", br#"{"id":"fabric-screen-api-v1","version":"2.0.6"}"#)]);
+        let new_module = jar_bytes(&[("fabric.mod.json", br#"{"id":"fabric-screen-api-v1","version":"2.0.9"}"#)]);
+        let menu = jar_bytes(&[
+            ("fabric.mod.json", br#"{"id":"modmenu","depends":{"fabric-screen-api-v1":">=1.0.4"},"jars":[{"file":"module.jar"}]}"#),
+            ("module.jar", &old_module),
+        ]);
+        let api = jar_bytes(&[
+            ("fabric.mod.json", br#"{"id":"fabric-api","provides":["fabric"],"version":"0.92.12","jars":[{"file":"module.jar"}]}"#),
+            ("module.jar", &new_module),
+        ]);
+        let parent = jar_bytes(&[("fabric.mod.json", br#"{"id":"citresewn","depends":{"fabric":"*"}}"#)]);
+        let mods = ctx.game_dir.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("modmenu.jar"), &menu).unwrap();
+        std::fs::write(mods.join("citresewn.jar"), &parent).unwrap();
+        let standalone = dependency_state_of(vec![dependency_jar(fabric_jar(r#"{"id":"fabric-screen-api-v1","version":"2.0.6"}"#), true)], Loader::Fabric);
+        let descriptors = modcompat::descriptors_of_jar(std::io::Cursor::new(&api)).unwrap();
+        assert!(!valid_dependency_candidate(&descriptors, &standalone, "fabric", &ctx));
+
+        let server = CatalogServer::new(move |base, path| {
+            let value = match path.split('?').next().unwrap() {
+                "/version_files" => json!({}),
+                "/project/P7dR8mSH/version" => json!([catalog_version(base, FABRIC_API_PROJECT, "fabric-api", &api, "2026", json!([]))]),
+                "/project/P7dR8mSH" => json!({"id":FABRIC_API_PROJECT,"slug":"fabric-api","title":"Fabric API","description":"test","project_type":"mod","client_side":"required","server_side":"required","categories":[]}),
+                "/download/fabric-api.jar" => return (200, api.clone()),
+                _ => return (500, b"{}".to_vec()), // No generic search or unrelated project requests.
+            };
+            (200, serde_json::to_vec(&value).unwrap())
+        }).await;
+        let report = install_missing_mod_dependencies(&server.clients, &ctx, &[], &crate::progress::no_progress()).await.unwrap();
+        assert!(report.unresolved_dependencies.is_empty());
+        assert_eq!(report.installed.len(), 1);
+        assert_eq!(report.installed[0].file_name, "fabric-api.jar");
+        assert_eq!(std::fs::read(mods.join("modmenu.jar")).unwrap(), menu);
     }
 
     #[tokio::test]
