@@ -163,12 +163,13 @@ pub async fn load_screenshot_annotations(
     source: MediaSource,
     instance_id: Option<String>,
     file_name: String,
-) -> CommandResult<Option<Value>> {
+) -> CommandResult<Value> {
     let path = resolve(&state, source, instance_id, file_name).await?;
     let root = state.location.root.clone();
     work(move || {
-        annotations::load(&root, &path)
-            .map(|stored| stored.map(|s| json!({"edit": s.edit, "editedAt": s.edited_at})))
+        annotations::load(&root, &path).map(|(revision, stored)| {
+            json!({"sourceRevision": revision, "saved": stored.map(|s| json!({"edit": s.edit, "editedAt": s.edited_at}))})
+        })
     })
     .await
 }
@@ -179,11 +180,12 @@ pub async fn save_screenshot_annotations(
     source: MediaSource,
     instance_id: Option<String>,
     file_name: String,
+    source_revision: String,
     edit: Value,
 ) -> CommandResult<u64> {
     let path = resolve(&state, source, instance_id, file_name).await?;
     let root = state.location.root.clone();
-    work(move || annotations::save(&root, &path, edit)).await
+    work(move || annotations::save(&root, &path, &source_revision, edit)).await
 }
 
 #[tauri::command]
