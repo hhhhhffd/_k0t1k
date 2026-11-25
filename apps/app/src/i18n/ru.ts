@@ -726,6 +726,10 @@ export const ru: Dictionary = {
     loadMore: 'Показать ещё',
     results: 'Найдено',
     curseforgeNote: 'CurseForge',
+    curseforgeUnavailable: 'CurseForge недоступен в этой сборке.',
+    openModrinth: 'Открыть Modrinth',
+    searchFailed: 'Не удалось загрузить результаты каталога.',
+    retrySearch: 'Повторить',
     installedOk: (n: string) => `Установлено: ${n}`,
   },
   start: {

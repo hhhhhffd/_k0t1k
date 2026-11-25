@@ -725,6 +725,10 @@ export const en = {
     loadMore: 'Show more',
     results: 'Found',
     curseforgeNote: 'CurseForge',
+    curseforgeUnavailable: 'CurseForge is unavailable in this build.',
+    openModrinth: 'Open Modrinth',
+    searchFailed: 'Could not load catalog results.',
+    retrySearch: 'Retry',
     installedOk: (n: string) => `Installed: ${n}`,
   },
   start: {

@@ -479,8 +479,12 @@ const selectionActions = computed<PanelAction[]>(() => {
 const panelActions = computed<PanelAction[]>(() => {
   const list: PanelAction[] = [
     { label: t.instance.download[props.kind], icon: Download, primary: true, action: () => (showContent.value = true) },
-    { label: checking.value ? t.instance.checking : t.instance.checkUpdates, icon: RefreshCw, busy: checking.value, disabled: checking.value || !!bulk.value || !resources.value.length, action: () => void checkUpdates() },
   ]
+  if (!resources.value.length) {
+    list.push({ label: t.instance.addFile, icon: FilePlus, title: t.instance.addFileHint, action: () => void addFiles() })
+    return list
+  }
+  list.push({ label: checking.value ? t.instance.checking : t.instance.checkUpdates, icon: RefreshCw, busy: checking.value, disabled: checking.value || !!bulk.value, action: () => void checkUpdates() })
   if (updates.value.size) {
     list.push({
       label: bulk.value ? t.updates.updatingAll(bulk.value.done, bulk.value.total) : `${t.updates.updateAll} (${updates.value.size})`,
@@ -543,10 +547,7 @@ const columns: { key: SortKey; label: () => string; class: string }[] = [
         </div>
 
         <p v-if="loading" class="py-10 text-center text-faint">{{ t.common.loading }}</p>
-        <EmptyState v-else-if="!visible.length && !resources.length" :title="t.instance.noResources" :hint="t.instance.noResourcesHint">
-          <button class="btn btn-primary" @click="showContent = true"><Download :size="15" />{{ t.instance.download[kind] }}</button>
-          <button class="btn" @click="addFiles"><FilePlus :size="15" />{{ t.instance.addFile }}</button>
-        </EmptyState>
+        <EmptyState v-else-if="!visible.length && !resources.length" :title="t.instance.noResources" :hint="t.instance.noResourcesHint" />
         <p v-else-if="!visible.length" class="py-10 text-center text-faint">{{ t.common.nothingFound }}</p>
         <div
           v-else

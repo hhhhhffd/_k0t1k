@@ -133,9 +133,9 @@ function serverActions(index: number | null, doomed: number[]): PanelAction[] {
 }
 const panelActions = computed<PanelAction[]>(() => [
   { label: t.servers.add, icon: Plus, primary: true, action: () => startEdit(null) },
-  ...serverActions(current.value, selectedIndexes.value),
+  ...(servers.value.length ? serverActions(current.value, selectedIndexes.value) : []),
 ])
-const footerActions = computed<PanelAction[]>(() => [{ label: t.servers.refresh, icon: RefreshCw, disabled: !servers.value.length, action: pingAll }])
+const footerActions = computed<PanelAction[]>(() => servers.value.length ? [{ label: t.servers.refresh, icon: RefreshCw, action: pingAll }] : [])
 
 const menu = ref<{ x: number; y: number; items: PanelAction[] } | null>(null)
 function openMenu(e: MouseEvent, index: number) {
@@ -151,9 +151,7 @@ function openMenu(e: MouseEvent, index: number) {
     <div class="flex items-start gap-3">
       <div class="min-w-0 flex-1">
         <p v-if="loading" class="py-10 text-center text-faint">{{ t.common.loading }}</p>
-        <EmptyState v-else-if="!servers.length" :title="t.servers.empty">
-          <button class="btn btn-primary" @click="startEdit(null)"><Plus :size="15" />{{ t.servers.add }}</button>
-        </EmptyState>
+        <EmptyState v-else-if="!servers.length" :title="t.servers.empty" />
         <div v-else class="overflow-hidden rounded-xl border border-line !outline-none" @dragstart.prevent>
           <div class="flex items-center gap-3 border-b border-line px-3 py-2 text-[12px] font-semibold text-faint">
             <span class="w-10 shrink-0" />

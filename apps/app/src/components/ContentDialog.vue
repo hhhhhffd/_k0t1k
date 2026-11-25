@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { Download, Search } from '@lucide/vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listMinecraftVersions, searchContent } from '../api/commands'
 import type { LoaderId, MinecraftVersion, Platform, SearchHit } from '../api/types'
 import { t } from '../i18n'
 import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
-import { formatCount, LOADER_LABELS, loaderOf, minecraftVersionOf } from '../utils/format'
+import { errorMessage, formatCount, LOADER_LABELS, loaderOf, minecraftVersionOf } from '../utils/format'
 import curseforgeLogo from '../assets/brands/curseforge.svg'
 import modrinthLogo from '../assets/brands/modrinth.svg'
 import ModalDialog from './ModalDialog.vue'
@@ -33,6 +33,8 @@ const hits = ref<SearchHit[]>([])
 const total = ref(0)
 const loading = ref(false)
 const selected = ref<SearchHit | null>(null)
+const failure = ref<'unavailable' | 'search' | null>(null)
+const retryAppend = ref(false)
 
 const versionOptions = computed(() => [
   { value: '', label: t.browse.anyVersion },
@@ -47,8 +49,9 @@ let requestSeq = 0
 async function run(append = false) {
   const seq = ++requestSeq
   loading.value = true
-  const result = await tasks.guard(() =>
-    searchContent({
+  failure.value = null
+  try {
+    const result = await searchContent({
       platform: platform.value,
       kind: props.kind,
       query: query.value,
@@ -56,21 +59,41 @@ async function run(append = false) {
       loader: props.kind === 'mod' && loader.value ? loader.value : undefined,
       offset: append ? hits.value.length : 0,
       limit: PAGE,
-    }),
-  )
-  if (seq !== requestSeq) return // a newer search superseded this one
-  loading.value = false
-  if (!result) return
-  hits.value = append ? [...hits.value, ...result.hits] : result.hits
-  total.value = result.totalHits
+    })
+    if (seq !== requestSeq) return
+    hits.value = append ? [...hits.value, ...result.hits] : result.hits
+    total.value = result.totalHits
+  } catch (error) {
+    if (seq !== requestSeq) return
+    failure.value = errorMessage(error) === 'CurseForge unavailable: this build has no CurseForge API key' ? 'unavailable' : 'search'
+    retryAppend.value = append
+  } finally {
+    if (seq === requestSeq) loading.value = false
+  }
 }
 
 let debounce: ReturnType<typeof setTimeout> | undefined
-watch(query, () => {
+function reset() {
+  ++requestSeq
   clearTimeout(debounce)
+  hits.value = []
+  total.value = 0
+  selected.value = null
+  failure.value = null
+  loading.value = true
+}
+watch(query, () => {
+  reset()
   debounce = setTimeout(() => void run(), 250)
+}, { flush: 'sync' })
+watch([platform, gameVersion, loader], () => {
+  reset()
+  void run()
+}, { flush: 'sync' })
+onBeforeUnmount(() => {
+  ++requestSeq
+  clearTimeout(debounce)
 })
-watch([platform, gameVersion, loader], () => void run())
 
 onMounted(async () => {
   void run()
@@ -80,7 +103,7 @@ onMounted(async () => {
 </script>
 
 <template>
-  <ModalDialog :title="`${t.content.titles[kind]}${instance ? ` — ${instance.name}` : ''}`" large @close="emit('close')">
+  <ModalDialog :title="`${t.content.titles[kind]}${instance ? ` — ${instance.name}` : ''}`" large compact @close="emit('close')">
     <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line p-4">
       <div class="flex gap-0.5 rounded-lg border border-line p-0.5" role="group">
         <button class="btn btn-ghost h-7" :class="platform === 'modrinth' ? '!bg-accent !text-accent-fg' : ''" @click="platform = 'modrinth'"><img :src="modrinthLogo" alt="" class="size-4" />Modrinth</button>
@@ -96,7 +119,7 @@ onMounted(async () => {
 
     <div class="min-h-0 flex-1 overflow-y-auto p-4">
       <p class="mb-2 text-[12px] text-faint">{{ t.browse.results }}: {{ total }}</p>
-      <ul class="grid grid-cols-[repeat(auto-fill,minmax(420px,1fr))] gap-2">
+      <ul class="grid grid-cols-[repeat(auto-fill,minmax(min(420px,100%),1fr))] gap-2">
         <li v-for="hit in hits" :key="hit.projectId">
           <button class="card flex h-full w-full items-start gap-3 p-3 text-left transition-colors hover:border-accent/60" @click="selected = hit">
             <ProjectIcon :hit="hit" :size="52" />
@@ -112,8 +135,13 @@ onMounted(async () => {
         </li>
       </ul>
       <p v-if="loading" class="py-6 text-center text-faint">{{ t.common.loading }}</p>
+      <div v-else-if="failure" class="flex flex-col items-center gap-3 py-6 text-center" role="alert">
+        <p class="text-muted">{{ failure === 'unavailable' ? t.browse.curseforgeUnavailable : t.browse.searchFailed }}</p>
+        <button v-if="failure === 'unavailable'" class="btn" @click="platform = 'modrinth'">{{ t.browse.openModrinth }}</button>
+        <button v-else class="btn" @click="run(retryAppend)">{{ t.browse.retrySearch }}</button>
+      </div>
       <p v-else-if="!hits.length" class="py-10 text-center text-faint">{{ t.common.nothingFound }}</p>
-      <div v-if="!loading && hits.length < total" class="mt-3 flex justify-center">
+      <div v-if="!loading && !failure && hits.length < total" class="mt-3 flex justify-center">
         <button class="btn" @click="run(true)">{{ t.browse.loadMore }}</button>
       </div>
     </div>

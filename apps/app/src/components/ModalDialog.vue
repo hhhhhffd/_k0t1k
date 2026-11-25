@@ -4,7 +4,7 @@ import { onBeforeUnmount, onMounted } from 'vue'
 import { t } from '../i18n'
 
 /** Widths grow with the window; `large` fills most of it. */
-withDefaults(defineProps<{ title: string; size?: 'sm' | 'md' | 'lg'; large?: boolean }>(), { size: 'md' })
+withDefaults(defineProps<{ title: string; size?: 'sm' | 'md' | 'lg'; large?: boolean; compact?: boolean }>(), { size: 'md' })
 const emit = defineEmits<{ close: [] }>()
 
 function onKey(e: KeyboardEvent) {
@@ -19,7 +19,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
     <div class="anim-fade fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm" @mousedown.self="emit('close')">
       <div
         class="card anim-pop flex max-h-full max-w-full flex-col overflow-hidden shadow-[var(--shadow-pop)]"
-        :class="large ? 'dialog-large' : `dialog-${size}`"
+        :class="[large ? 'dialog-large' : `dialog-${size}`, { 'dialog-compact': compact }]"
         role="dialog"
         aria-modal="true"
         :aria-label="title"
@@ -48,5 +48,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 .dialog-large {
   width: min(1700px, 94vw);
   height: 90vh;
+}
+.dialog-large.dialog-compact {
+  height: auto;
+  max-height: min(90vh, 100%);
 }
 </style>
