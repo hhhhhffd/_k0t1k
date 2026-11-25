@@ -102,8 +102,10 @@ const uninstallPlan = ref<UninstallPlan | null>(null)
 const s = computed(() => store.settings)
 const sectionOptions = computed(() => sectionIds.map((id) => ({ value: id, label: t.settings.sections[id] })))
 const proxyTypes = [{ value: 'http', label: 'HTTP' }, { value: 'socks5', label: 'SOCKS5' }]
-const proxyDraft = ref({ ...(s.value?.proxy ?? { enabled: false, endpoint: '', passToMinecraft: false }) })
+const proxyDraft = ref({ endpoint: s.value?.proxy.endpoint ?? '', passToMinecraft: s.value?.proxy.passToMinecraft ?? false })
 const proxyError = ref('')
+const changingProxy = ref(false)
+let syncingProxyDraft = false
 let proxyRevision = 0
 let proxyTimer: ReturnType<typeof setTimeout> | undefined
 const emptyProxyType = ref('http')
@@ -131,42 +133,51 @@ function validProxy(endpoint: string, enabled: boolean) {
     return !!url.hostname && !url.username && !url.password && !url.search && !url.hash && (url.pathname === '/' || url.pathname === '')
   } catch { return false }
 }
-async function persistProxy(revision: number) {
-  const candidate = { ...proxyDraft.value }
-  if (candidate.endpoint && !candidate.endpoint.includes('://')) candidate.endpoint = `${proxyType.value}://${candidate.endpoint}`
-  if (!validProxy(candidate.endpoint, candidate.enabled)) {
-    // Allow disabling an active proxy without discarding an invalid address draft.
-    if (!candidate.enabled && s.value?.proxy.enabled) {
-      try {
-        await store.saveProxy({ ...s.value.proxy, enabled: false })
-      } catch (error) {
-        if (revision === proxyRevision) proxyError.value = `${t.settings.proxySaveError}: ${String(error)}`
-        return false
-      }
-    }
-    if (revision === proxyRevision) proxyError.value = t.settings.proxyInvalid
-    return false
-  }
+async function persistProxy(revision: number, enabled?: boolean) {
+  const committed = s.value?.proxy
+  if (!committed) return false
+  const { endpoint: rawEndpoint, passToMinecraft } = proxyDraft.value
+  const endpoint = rawEndpoint && !rawEndpoint.includes('://') ? `${proxyType.value}://${rawEndpoint}` : rawEndpoint
+  const valid = validProxy(endpoint, enabled ?? committed.enabled)
   try {
-    await store.saveProxy(candidate)
-    if (revision === proxyRevision) proxyError.value = ''
-    return true
+    if (valid) {
+      const patch = {
+        ...(endpoint !== committed.endpoint ? { endpoint } : {}),
+        ...(passToMinecraft !== committed.passToMinecraft ? { passToMinecraft } : {}),
+        ...(enabled !== undefined ? { enabled } : {}),
+      }
+      if (Object.keys(patch).length) await store.saveProxy(patch)
+    } else if (enabled === false) {
+      // Disable without saving an invalid draft or replacing a newer accepted address.
+      await store.saveProxy({ enabled: false })
+    }
+    if (revision === proxyRevision) proxyError.value = valid ? '' : t.settings.proxyInvalid
+    return valid
   } catch (error) {
     if (revision === proxyRevision) proxyError.value = `${t.settings.proxySaveError}: ${String(error)}`
     return false
   }
 }
 watch(proxyDraft, () => {
+  if (syncingProxyDraft) return
   const revision = ++proxyRevision
   clearTimeout(proxyTimer)
   proxyError.value = ''
   proxyTimer = setTimeout(() => void persistProxy(revision), 400)
-}, { deep: true })
-function setProxyEnabled(enabled: boolean) {
-  if (proxyDraft.value.enabled === enabled) {
-    clearTimeout(proxyTimer)
-    void persistProxy(++proxyRevision)
-  } else proxyDraft.value.enabled = enabled
+}, { deep: true, flush: 'sync' })
+watch(() => s.value?.proxy, (next, previous) => {
+  if (!next) return
+  syncingProxyDraft = true
+  if (proxyDraft.value.endpoint === (previous?.endpoint ?? '')) proxyDraft.value.endpoint = next.endpoint
+  if (proxyDraft.value.passToMinecraft === (previous?.passToMinecraft ?? false)) proxyDraft.value.passToMinecraft = next.passToMinecraft
+  syncingProxyDraft = false
+}, { flush: 'sync' })
+async function setProxyEnabled(enabled: boolean) {
+  if (changingProxy.value) return
+  changingProxy.value = true
+  clearTimeout(proxyTimer)
+  try { await persistProxy(++proxyRevision, enabled) }
+  finally { changingProxy.value = false }
 }
 const authSupported = ref(false)
 const authEndpoint = ref('')
@@ -395,7 +406,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
 
       <section v-else-if="section === 'network'" class="card flex flex-col gap-4 p-4">
         <label class="flex items-center gap-3">
-          <ToggleSwitch :model-value="s.proxy.enabled" :label="t.settings.proxyEnable" @update:model-value="setProxyEnabled($event)" />
+          <ToggleSwitch :model-value="s.proxy.enabled" :label="t.settings.proxyEnable" :disabled="changingProxy || savingProxyAuth" :aria-busy="changingProxy" @update:model-value="setProxyEnabled" />
           <span class="font-medium">{{ t.settings.proxyEnable }}</span>
         </label>
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_1fr]">

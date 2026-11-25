@@ -129,13 +129,13 @@ export const useSettingsStore = defineStore('settings', () => {
     })
   }
 
-  function saveProxy(proxy: GlobalSettings['proxy']) {
+  function saveProxy(patch: Partial<GlobalSettings['proxy']>) {
     return enqueueWrite(async () => {
       if (!settings.value) return
       const snapshot = JSON.parse(JSON.stringify(settings.value)) as GlobalSettings
-      snapshot.proxy = { ...proxy }
+      snapshot.proxy = { ...snapshot.proxy, ...patch }
       await api.saveSettings(snapshot)
-      if (settings.value) settings.value.proxy = { ...proxy }
+      if (settings.value) settings.value.proxy = snapshot.proxy
     })
   }
 
