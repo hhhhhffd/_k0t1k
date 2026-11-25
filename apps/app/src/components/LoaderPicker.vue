@@ -8,7 +8,7 @@ import { useTasksStore } from '../stores/tasks'
 import { CLIENT_LABELS, LOADER_LABELS } from '../utils/format'
 import ClientTermsDialog from './ClientTermsDialog.vue'
 
-const props = defineProps<{ mcVersion: string }>()
+const props = defineProps<{ mcVersion: string; loadersOnly?: boolean }>()
 const loader = defineModel<LoaderId | null>('loader', { required: true })
 /** A game client replaces the mod loader: choosing one clears the loader and the other way round. */
 const client = defineModel<ClientId | null>('client', { default: null })
@@ -118,14 +118,15 @@ async function acceptTerms() {
     </div>
     <div class="flex w-44 shrink-0 flex-col gap-1" role="radiogroup" :aria-label="t.create.loader">
       <span class="label mb-1">{{ t.create.loader }}</span>
-      <button v-for="l in [null, ...loaders]" :key="l ?? 'none'" class="flex items-center gap-2 py-0.5 text-left" role="radio" :aria-checked="loader === l && !client" @click="pickLoader(l)">
+      <button v-for="l in loadersOnly ? loaders : [null, ...loaders]" :key="l ?? 'none'" class="flex items-center gap-2 py-0.5 text-left" role="radio" :aria-checked="loader === l && !client" @click="pickLoader(l)">
         <span class="flex size-4 shrink-0 items-center justify-center rounded-full border" :class="loader === l && !client ? 'border-accent' : 'border-line bg-base'">
           <span v-if="loader === l && !client" class="size-2 rounded-full bg-accent" />
         </span>
         {{ l ? LOADER_LABELS[l] : t.common.none }}
       </button>
-      <span class="label mt-2 mb-1">{{ t.client.label }}</span>
+      <span v-if="!loadersOnly" class="label mt-2 mb-1">{{ t.client.label }}</span>
       <button
+        v-if="!loadersOnly"
         class="flex items-center gap-2 py-0.5 text-left disabled:cursor-not-allowed disabled:opacity-50"
         role="radio"
         :aria-checked="client === CLIENT"

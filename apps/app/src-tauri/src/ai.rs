@@ -283,10 +283,11 @@ async fn send(
     Ok(answer)
 }
 
-pub(crate) async fn ask_catalog(
+pub(crate) async fn ask_with_destination(
     state: &AppState,
     destination: &str,
     messages: &[Message],
+    max_tokens: u32,
 ) -> CommandResult<String> {
     let (sender, model, key) = {
         let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
@@ -296,7 +297,7 @@ pub(crate) async fn ask_catalog(
         let (sender, model) = ai.sender()?;
         (sender, model, ai.key.clone())
     };
-    let answer = send(sender, model, messages, 64).await?;
+    let answer = send(sender, model, messages, max_tokens).await?;
     Ok(mask_key(answer, key.as_deref()))
 }
 

@@ -1,7 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, reactive, ref, shallowReactive } from 'vue'
 import * as api from '../api/commands'
-import type { GameCrashed, GameLogBatch, GameLogLine, Instance, InstanceRunState, LoaderId, ModpackImport, ProjectVersion, RunSession, RunState, SessionId } from '../api/types'
+import type { AiModpackMod, BlockedFile, CreateInstanceRequest, GameCrashed, GameLogBatch, GameLogLine, Instance, InstanceRunState, LoaderId, ModpackImport, ProjectVersion, RunSession, RunState, SessionId } from '../api/types'
 import { t } from '../i18n'
 import { useModCompatStore } from './modCompat'
 import { useRatscanStore } from './ratscan'
@@ -122,6 +122,28 @@ export const useInstancesStore = defineStore('instances', () => {
     createFromPack({ name: name || version.name, group: group ?? null }, () => api.installModpackVersion(version, name || undefined))
   const installFtbPack = (packId: number, versionId: number, name: string, group?: string) =>
     createFromPack({ name, group: group ?? null }, () => api.installFtbPack(packId, versionId, name || undefined))
+
+  function buildAiModpack(request: CreateInstanceRequest, mods: AiModpackMod[], picture: string | null) {
+    return createFromPack({ name: request.name, group: request.group ?? null }, async () => {
+      let instance = await api.createInstance(request)
+      const blocked: BlockedFile[] = []
+      let partial = false
+      for (const mod of mods) {
+        try {
+          const report = await api.installVersion(instance.id, { platform: 'modrinth', id: mod.versionId, projectId: mod.projectId }, 'mod')
+          blocked.push(...report.blocked)
+          partial ||= report.blocked.length > 0 || report.unresolvedDependencies.length > 0
+          if (report.unresolvedDependencies.length) tasks.toast(`${t.aiPack.unresolved}: ${report.unresolvedDependencies.join(', ')}`, 'error')
+        } catch (cause) {
+          partial = true
+          tasks.reportError(cause, `${t.aiPack.failed}: ${mod.title}`)
+        }
+      }
+      if (partial) tasks.toast(t.aiPack.partial, 'error')
+      if (picture) instance = await tasks.guard(() => api.setInstanceIcon(instance.id, picture)) ?? instance
+      return { instance, blocked }
+    })
+  }
 
   async function updateModpack(instanceId: string, versionId: string) {
     const result = await api.updateModpack(instanceId, versionId)
@@ -244,6 +266,6 @@ export const useInstancesStore = defineStore('instances', () => {
 
   return {
     instances, pending, loaded, crashes, instancesDir, groups, byId, stateOf, sessionsOf, liveSessionsOf, logOf, refresh, upsert, create, rename, copy, setIcon, resetIcon, setGroup,
-    updateSettings, changeVersions, setComponentDisabled, remove, importModpack, importModpackUrl, importPrism, installFtbPack, installModpack, updateModpack, launch, kill, killSession, dismissCrash, clearLog, init,
+    updateSettings, changeVersions, setComponentDisabled, remove, importModpack, importModpackUrl, importPrism, installFtbPack, installModpack, buildAiModpack, updateModpack, launch, kill, killSession, dismissCrash, clearLog, init,
   }
 })

@@ -52,7 +52,7 @@ pub async fn ai_catalog_query(
             content: phrase.to_owned(),
         },
     ];
-    let result = crate::ai::ask_catalog(&state, &destination, &messages).await?;
+    let result = crate::ai::ask_with_destination(&state, &destination, &messages, 64).await?;
     keywords(&result)
 }
 

@@ -344,7 +344,7 @@ export const en = {
     typeFilters: { release: 'Releases', snapshot: 'Snapshots', old_beta: 'Betas', old_alpha: 'Alphas', experiment: 'Experiments' },
     reload: 'Reload',
     noLoader: 'No mod loader selected',
-    pages: { custom: 'Custom', import: 'Import', catalog: 'Catalog', ftb: 'FTB' },
+    pages: { custom: 'Custom', ai: 'Build a modpack', import: 'Import', catalog: 'Catalog', ftb: 'FTB' },
     importSource: 'Path to a local file or a download link',
     importSupported: 'Supported files and links:',
     importFormats: [
@@ -685,6 +685,7 @@ export const en = {
     playOn: 'Launch the game and join this server',
   },
   ai: { provider: 'Provider', model: 'Model', endpoint: 'API URL', key: 'API key or access token', keyHint: 'Optional; kept only for this launcher session. Leave blank to keep the saved key.', vertexHint: 'Vertex requires a current access token and a model-specific endpoint; Google sign-in is not available.', savedKey: 'Session key saved', clearKey: 'Clear session key', save: 'Save', test: 'Test saved settings', saved: 'Settings saved.', tested: 'Connection successful.', error: 'Could not complete the request', configure: 'Configure AI', analyze: 'Analyze with AI', preparing: 'Preparing preview…', preview: 'Review the exact text to send', destination: 'Destination', local: 'Local', remote: 'Remote', send: 'Send for analysis', sending: 'Analyzing…', retry: 'Try again', reopen: 'Return to crash', notConfigured: 'Configure AI before analyzing this crash.', unsaved: 'Save changes before testing.' },
+  aiPack: { compatibility: 'Matches are checked for Minecraft version and loader only. Dependencies are resolved during installation.', description: 'Describe your modpack', example: 'Exploration and magic with friends', send: 'Send and find mods', destination: 'Send to', configure: 'Configure an AI provider in Settings, then refresh.', refresh: 'Refresh settings', choose: 'Choose a Minecraft version and mod loader first.', results: 'Mods to install', unavailable: 'Could not find compatible versions', empty: 'No compatible mods found. Try a different description or version.', stale: 'The selection changed. Send the description again.', create: 'Create and install', partial: 'The instance was created, but some mods or dependencies could not be installed. Open the instance and check tasks.', failed: 'Failed', unresolved: 'Unresolved dependencies', installing: 'Installing modpack…' },
   aiCatalog: {
     title: 'Search by description',
     description: 'What are you looking for?',

@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { open } from '@tauri-apps/plugin-dialog'
-import { FolderInput } from '@lucide/vue'
+import { FolderInput, Sparkles } from '@lucide/vue'
 import ftbLogo from '../assets/brands/ftb.svg'
 import { computed, ref } from 'vue'
 import { fileUrl, isTauri } from '../api/commands'
-import type { ClientId, Instance, LoaderId } from '../api/types'
+import type { AiModpackMod, ClientId, Instance, LoaderId } from '../api/types'
 import { t } from '../i18n'
 import { useCustomizationStore } from '../stores/customization'
 import { useInstancesStore } from '../stores/instances'
 import { useLayoutStore } from '../stores/layout'
 import { useTasksStore } from '../stores/tasks'
 import { CLIENT_LABELS, LOADER_LABELS } from '../utils/format'
+import AiModpackDraft from './AiModpackDraft.vue'
 import InstanceIcon, { INSTANCE_ICONS } from './InstanceIcon.vue'
 import LoaderPicker from './LoaderPicker.vue'
 import McVersionList from './McVersionList.vue'
@@ -24,10 +25,11 @@ const tasks = useTasksStore()
 const layout = useLayoutStore()
 const customization = useCustomizationStore()
 
-type Page = 'custom' | 'import' | 'catalog' | 'ftb'
+type Page = 'custom' | 'ai' | 'import' | 'catalog' | 'ftb'
 /** Each page shows its platform's own logo; the import page a folder like Prism's. */
 const pages: { id: Page; logo?: string }[] = [
   { id: 'custom', logo: INSTANCE_ICONS.grass },
+  { id: 'ai' },
   { id: 'import' },
   { id: 'catalog' },
   { id: 'ftb', logo: ftbLogo },
@@ -48,13 +50,17 @@ const client = ref<ClientId | null>(null)
 
 const source = ref('')
 const packChoice = ref<PackChoice | null>(null)
+const selectedMods = ref<AiModpackMod[]>([])
+const creating = ref(false)
 
 // The name field shows what the instance gets called when it is left empty.
 const isUrl = (s: string) => /^(https?|curseforge):\/\//i.test(s.trim())
 const suggestedName = computed(() => {
-  if (page.value === 'custom') if (!mcVersion.value) return ''
+  if (page.value === 'custom' || page.value === 'ai') {
+    if (!mcVersion.value) return ''
     const kind = client.value ? CLIENT_LABELS[client.value] : loader.value ? LOADER_LABELS[loader.value] : ''
     return kind ? `${kind} ${mcVersion.value}` : mcVersion.value
+  }
   if (page.value === 'import') {
     const last = source.value.trim().split(/[\\/?#]/).filter(Boolean).pop() ?? ''
     return decodeURIComponent(last).replace(/\.(mrpack|zip)$/i, '')
@@ -62,6 +68,8 @@ const suggestedName = computed(() => {
   return packChoice.value?.title ?? ''
 })
 const canCreate = computed(() => {
+  if (creating.value) return false
+  if (page.value === 'ai') return !!mcVersion.value && !!loader.value && !!loaderVersion.value && selectedMods.value.length > 0
   if (page.value === 'custom') return mcVersion.value !== '' && (!loader.value || loaderVersion.value !== '')
   if (page.value === 'import') return source.value.trim() !== ''
   return packChoice.value !== null
@@ -70,6 +78,8 @@ const canCreate = computed(() => {
 function switchPage(next: Page) {
   page.value = next
   packChoice.value = null
+  selectedMods.value = []
+  if (next === 'ai') client.value = null
 }
 
 async function browseFile() {
@@ -90,7 +100,13 @@ function create() {
   const finalName = name.value.trim() || suggestedName.value
   const groupName = group.value.trim()
   let work: Promise<Instance | undefined>
-  if (page.value === 'custom') {
+  if (page.value === 'ai' && loader.value) {
+    creating.value = true
+    const mods = [...selectedMods.value]
+    const request = { name: finalName, group: groupName || undefined, icon: icon.value, minecraftVersion: mcVersion.value, loader: { id: loader.value, version: loaderVersion.value } }
+    const picture = libraryIcon.value
+    work = tasks.guard(() => store.buildAiModpack(request, mods, picture))
+  } else if (page.value === 'custom') {
     const request = {
       name: finalName,
       group: groupName || undefined,
@@ -155,7 +171,7 @@ function create() {
       </div>
       <div class="grid min-w-0 flex-1 grid-cols-[80px_1fr] items-center gap-x-3 gap-y-2">
         <label for="new-name" class="label">{{ t.create.name }}</label>
-        <input id="new-name" v-model="name" class="input" :placeholder="suggestedName" autofocus @keydown.enter="create" />
+        <input id="new-name" v-model="name" class="input" :placeholder="suggestedName" autofocus @keydown.enter="page !== 'ai' && create()" />
         <label for="new-group" class="label">{{ t.create.group }}</label>
         <input id="new-group" v-model="group" class="input" list="group-options" :placeholder="t.create.groupPlaceholder" />
         <datalist id="group-options"><option v-for="g in store.groups" :key="g" :value="g" /></datalist>
@@ -174,6 +190,7 @@ function create() {
           @click="switchPage(p.id)"
         >
           <img v-if="p.logo" :src="p.logo" alt="" class="pixelated size-[18px] object-contain" />
+          <Sparkles v-else-if="p.id === 'ai'" :size="18" class="text-icon" />
           <FolderInput v-else :size="18" class="text-icon" />
           {{ t.create.pages[p.id] }}
         </button>
@@ -182,11 +199,12 @@ function create() {
       <section class="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
         <h3 class="shrink-0 text-[15px] font-semibold">{{ t.create.pages[page] }}</h3>
 
-        <template v-if="page === 'custom'">
+        <template v-if="page === 'custom' || page === 'ai'">
           <div class="flex min-h-[250px] flex-[3] flex-col"><McVersionList v-model="mcVersion" clear-hidden-selection /></div>
           <div class="flex min-h-[240px] flex-[2] flex-col border-t border-line pt-3">
-            <LoaderPicker v-model:loader="loader" v-model:loader-version="loaderVersion" v-model:client="client" :mc-version="mcVersion" />
+            <LoaderPicker v-model:loader="loader" v-model:loader-version="loaderVersion" v-model:client="client" :mc-version="mcVersion" :loaders-only="page === 'ai'" />
           </div>
+          <AiModpackDraft v-if="page === 'ai'" v-model="selectedMods" :minecraft-version="mcVersion" :loader="loader" :loader-version="loaderVersion" />
         </template>
 
         <div v-else-if="page === 'import'" class="flex flex-col gap-3">
@@ -209,7 +227,7 @@ function create() {
 
     <template #footer>
       <button class="btn" @click="emit('close')">{{ t.common.cancel }}</button>
-      <button class="btn btn-primary min-w-24" :disabled="!canCreate" @click="create">{{ page === 'custom' && mcVersion ? `${t.common.create} · ${mcVersion}` : t.common.create }}</button>
+      <button class="btn btn-primary min-w-24" :disabled="!canCreate" @click="create">{{ page === 'ai' ? t.aiPack.create : page === 'custom' && mcVersion ? `${t.common.create} · ${mcVersion}` : t.common.create }}</button>
     </template>
   </ModalDialog>
 </template>

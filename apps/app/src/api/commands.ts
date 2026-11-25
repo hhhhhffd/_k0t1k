@@ -171,7 +171,7 @@
  */
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type {
-  AiSettings, AiCrashPreview,
+  AiSettings, AiCrashPreview, AiModpackPlan,
   Account,
   AddFilesReport,
   AvailableUpdate,
@@ -406,7 +406,7 @@ export const getProjectVersions = (platform: Platform, projectId: string, filter
   call<ProjectVersion[]>('get_project_versions', { platform, projectId, filter })
 export const installVersion = (
   instanceId: string,
-  version: ProjectVersion,
+  version: Pick<ProjectVersion, 'platform' | 'id' | 'projectId'>,
   kind: LocalResourceKind,
 ) =>
   call<InstallReport>('install_version', {
@@ -600,6 +600,8 @@ export async function onDragDrop(cb: (event: DragDropEvent) => void): Promise<Un
   return backend.dragDrop(cb)
 }
 
+export const planAiModpack = (destination: string, phrase: string, minecraftVersion: string, loader: 'fabric' | 'quilt' | 'forge' | 'neoforge') =>
+  call<AiModpackPlan>('plan_ai_modpack', { destination, phrase, minecraftVersion, loader })
 export const getAiSettings = () => call<AiSettings>('get_ai_settings')
 export const saveAiSettings = (settings: Pick<AiSettings, 'provider' | 'endpoint' | 'model'>, apiKey: string | null) => call<AiSettings>('save_ai_settings', { settings, apiKey })
 export const aiTestConnection = () => call<void>('ai_test_connection')
