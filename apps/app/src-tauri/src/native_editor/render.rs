@@ -31,6 +31,26 @@ pub(super) enum Tool {
     Redact,
 }
 
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct TextStyle {
+    pub family: Option<String>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    pub align: Option<TextAlign>,
+    pub background: Option<[u8; 4]>,
+}
+
 #[derive(Clone, Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Mark {
@@ -42,6 +62,7 @@ pub(super) struct Mark {
     pub step: usize,
     pub font_size: Option<f32>,
     pub blur_radius: Option<f32>,
+    pub text_style: Option<TextStyle>,
 }
 
 fn step_radius(mark: &Mark, size: f32) -> f32 {
@@ -324,7 +345,32 @@ pub(super) fn render(
                         |p| (p.x - a.x).hypot(p.y - a.y) <= radius,
                     );
                 }
-                if let Some(font) = font {
+                let style = (mark.tool == Tool::Text)
+                    .then_some(mark.text_style.as_ref())
+                    .flatten();
+                let selected_font = style.and_then(|style| {
+                    if style.family.is_none()
+                        && !style.bold.unwrap_or(false)
+                        && !style.italic.unwrap_or(false)
+                    {
+                        return None;
+                    }
+                    let family = style
+                        .family
+                        .as_deref()
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or("Arial");
+                    let (bytes, index) = k0t1k_core::fonts::system_font_data(
+                        family,
+                        style.bold.unwrap_or(false),
+                        style.italic.unwrap_or(false),
+                    )?;
+                    ab_glyph::FontVec::try_from_vec_and_index(bytes, index)
+                        .ok()
+                        .map(FontArc::from)
+                });
+                // Missing or unsupported installed faces fall back to the legacy Arial font.
+                if let Some(font) = selected_font.as_ref().or(font) {
                     // Explicit sizes use the same CSS pixel units as the selection box.
                     let glyph_size = if mark.font_size.is_some() {
                         font.units_per_em()
@@ -345,13 +391,37 @@ pub(super) fn render(
                     } else {
                         [255, 255, 255, 255]
                     };
+                    let lines: Vec<_> = text.split('\n').collect();
+                    let widths: Vec<_> = lines
+                        .iter()
+                        .map(|line| imageproc::drawing::text_size(glyph_size, font, line).0 as f32)
+                        .collect();
+                    let max_width = widths.iter().copied().fold(0.0_f32, f32::max);
+                    if let Some(background) = style.and_then(|s| s.background) {
+                        let rect = (
+                            a.x,
+                            a.y,
+                            a.x + max_width,
+                            a.y + size * (1.0 + (lines.len() - 1) as f32 * 1.25),
+                        );
+                        paint(&mut output, crop, rect, background, |_| true);
+                    }
                     let mut layer = RgbaImage::new(output.width(), output.height());
-                    for (line_index, line) in text.split('\n').enumerate() {
+                    for (line_index, line) in lines.iter().enumerate() {
                         let (tx, ty, color) = if mark.tool == Tool::Step {
                             let (cx, cy) = text_pixel_center(font, glyph_size, line);
                             (a.x - cx, a.y - cy, contrast)
                         } else {
-                            (a.x, a.y + line_index as f32 * size * 1.25, mark.color)
+                            let offset = match style.and_then(|s| s.align).unwrap_or_default() {
+                                TextAlign::Left => 0.0,
+                                TextAlign::Center => (max_width - widths[line_index]) / 2.0,
+                                TextAlign::Right => max_width - widths[line_index],
+                            };
+                            (
+                                a.x + offset,
+                                a.y + line_index as f32 * size * 1.25,
+                                mark.color,
+                            )
                         };
                         let x = (tx - crop.x as f32) as i32;
                         let y = (ty - crop.y as f32) as i32;
@@ -377,6 +447,18 @@ pub(super) fn render(
                             font,
                             line,
                         );
+                        if style.is_some_and(|s| s.underline.unwrap_or(false))
+                            && widths[line_index] > 0.0
+                        {
+                            let top = ty + size * 0.9;
+                            let rect = (
+                                tx,
+                                top,
+                                tx + widths[line_index],
+                                top + (size / 16.0).max(1.0),
+                            );
+                            paint(&mut output, crop, rect, mark.color, |_| true);
+                        }
                     }
                     imageops::overlay(&mut output, &layer, 0, 0);
                 }
@@ -439,6 +521,73 @@ mod tests {
     use super::*;
 
     #[test]
+    fn text_style_deserializes_and_rejects_invalid_alignment() {
+        let base = serde_json::json!({"tool":"text", "points":[{"x":1,"y":1}],
+            "color":[0,0,0,255], "width":1, "text":"x", "step":0});
+        assert!(
+            serde_json::from_value::<Mark>(base.clone())
+                .unwrap()
+                .text_style
+                .is_none()
+        );
+        let mut styled = base;
+        styled["textStyle"] = serde_json::json!({"family":"Arial", "bold":true,
+            "italic":true, "underline":true, "align":"center", "background":[1,2,3,4]});
+        let mark: Mark = serde_json::from_value(styled.clone()).unwrap();
+        let style = mark.text_style.unwrap();
+        assert_eq!(style.family.as_deref(), Some("Arial"));
+        assert!(matches!(style.align, Some(TextAlign::Center)));
+        assert_eq!(style.background, Some([1, 2, 3, 4]));
+        styled["textStyle"]["align"] = serde_json::json!("justify");
+        assert!(serde_json::from_value::<Mark>(styled).is_err());
+    }
+
+    #[test]
+    fn styled_text_layout_and_legacy_defaults() {
+        let Some((bytes, index)) = k0t1k_core::fonts::system_font_data("DejaVu Sans", false, false)
+        else {
+            return;
+        };
+        let font = FontArc::from(ab_glyph::FontVec::try_from_vec_and_index(bytes, index).unwrap());
+        let source = RgbaImage::from_pixel(200, 100, Rgba([0, 0, 0, 255]));
+        let crop = Crop {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 100,
+        };
+        let mut mark = Mark {
+            tool: Tool::Text,
+            points: vec![Point { x: 10.0, y: 10.0 }],
+            color: [255, 255, 255, 255],
+            width: 1.0,
+            text: "WWWW\ni".into(),
+            step: 0,
+            font_size: Some(20.0),
+            blur_radius: None,
+            text_style: None,
+        };
+        let legacy = render(&source, crop, &[mark.clone()], Some(&font));
+        mark.text_style = Some(TextStyle::default());
+        assert_eq!(legacy, render(&source, crop, &[mark.clone()], Some(&font)));
+        let left = render(&source, crop, &[mark.clone()], Some(&font));
+        mark.text_style.as_mut().unwrap().align = Some(TextAlign::Right);
+        let right = render(&source, crop, &[mark.clone()], Some(&font));
+        let left_x = (0..200)
+            .find(|&x| (35..60).any(|y| left.get_pixel(x, y)[0] > 0))
+            .unwrap();
+        let right_x = (0..200)
+            .find(|&x| (35..60).any(|y| right.get_pixel(x, y)[0] > 0))
+            .unwrap();
+        assert!(right_x > left_x + 10);
+        mark.text_style.as_mut().unwrap().background = Some([255, 0, 0, 255]);
+        mark.text_style.as_mut().unwrap().underline = Some(true);
+        let styled = render(&source, crop, &[mark], Some(&font));
+        assert_eq!(*styled.get_pixel(11, 11), Rgba([255, 0, 0, 255]));
+        assert_ne!(styled, right);
+    }
+
+    #[test]
     fn redaction_is_opaque_and_does_not_modify_source() {
         let source = RgbaImage::from_pixel(4, 4, Rgba([200, 100, 50, 10]));
         let mark = Mark {
@@ -449,6 +598,7 @@ mod tests {
             text: String::new(),
             font_size: None,
             blur_radius: None,
+            text_style: None,
             step: 1,
         };
         let result = render(
@@ -480,6 +630,7 @@ mod tests {
             step: 1,
             font_size: None,
             blur_radius: Some(1.0),
+            text_style: None,
         };
         let crop = Crop {
             x: 0,
@@ -506,6 +657,7 @@ mod tests {
             text: String::new(),
             font_size: None,
             blur_radius: None,
+            text_style: None,
             step: 0,
         };
         let result = render(

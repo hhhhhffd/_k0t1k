@@ -307,6 +307,7 @@ impl Editor {
                     text: self.text.clone(),
                     font_size: None,
                     blur_radius: None,
+                    text_style: None,
                     step,
                 });
             }
