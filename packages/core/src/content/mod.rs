@@ -173,6 +173,8 @@ pub enum SearchSort {
     Follows,
     Newest,
     Updated,
+    Popularity,
+    Name,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -187,6 +189,35 @@ pub struct SearchQuery {
     pub sort: SearchSort,
     pub offset: u32,
     pub limit: u32,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SearchFilters {
+    pub loaders: Option<Vec<String>>,
+    pub open_source: bool,
+    pub environments: Vec<String>,
+    pub excluded_disclosures: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FilterCategory {
+    pub id: String,
+    pub label: String,
+    pub group: Option<String>,
+    pub parent_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FilterLoader {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContentFilters {
+    pub categories: Vec<FilterCategory>,
+    pub loaders: Vec<FilterLoader>,
 }
 
 #[derive(Debug, Clone, Serialize)]

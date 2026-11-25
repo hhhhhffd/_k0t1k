@@ -46,6 +46,12 @@ pub struct SearchRequest {
     loader: Option<Loader>,
     offset: u32,
     limit: u32,
+    categories: Option<Vec<String>>,
+    sort: Option<SearchSort>,
+    search_loaders: Option<Vec<String>>,
+    open_source: Option<bool>,
+    environments: Option<Vec<String>>,
+    excluded_disclosures: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -157,20 +163,33 @@ pub(crate) async fn fetch_version(state: &AppState, platform: Platform, project_
 
 #[tauri::command]
 pub async fn search_content(state: State<'_, AppState>, query: SearchRequest) -> CommandResult<SearchPage> {
-    let sort = if query.query.trim().is_empty() { SearchSort::Downloads } else { SearchSort::Relevance };
+    let sort = query.sort.unwrap_or_else(|| if query.query.trim().is_empty() { SearchSort::Downloads } else { SearchSort::Relevance });
+    let filters = core_content::SearchFilters { loaders: query.search_loaders.clone(), open_source: query.open_source.unwrap_or(false), environments: query.environments.unwrap_or_default(), excluded_disclosures: query.excluded_disclosures.unwrap_or_default() };
+    let loaders = match (&query.platform, &query.search_loaders) {
+        (Platform::CurseForge, Some(ids)) => ids.iter().map(|id| Loader::from_modrinth_id(id).ok_or_else(|| AppError::new(format!("Unknown CurseForge loader: {id}")))).collect::<CommandResult<Vec<_>>>()?,
+        _ => query.loader.into_iter().collect(),
+    };
     let core_query = SearchQuery {
         query: query.query,
         kind: query.kind,
         game_version: query.game_version,
-        loaders: query.loader.into_iter().collect(),
-        categories: Vec::new(),
+        loaders,
+        categories: query.categories.unwrap_or_default(),
         sort,
         offset: query.offset,
         limit: query.limit,
     };
     Ok(match query.platform {
-        Platform::Modrinth => state.clients.modrinth.search(&core_query).await?,
+        Platform::Modrinth => state.clients.modrinth.search_filtered(&core_query, &filters).await?,
         Platform::CurseForge => state.curseforge()?.search(&core_query).await?,
+    })
+}
+
+#[tauri::command]
+pub async fn list_content_filters(state: State<'_, AppState>, platform: Platform, kind: ResourceKind) -> CommandResult<core_content::ContentFilters> {
+    Ok(match platform {
+        Platform::Modrinth => state.clients.modrinth.filters(kind).await?,
+        Platform::CurseForge => state.curseforge()?.filters(kind).await?,
     })
 }
 

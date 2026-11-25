@@ -8,7 +8,7 @@ use serde_json::json;
 use super::{
     Category, Dependency, DependencyKind, Hashes, Loader, Platform, Project, ProjectVersion,
     ReleaseType, ResourceKind, SearchHit, SearchPage, SearchQuery, SearchSort, Side, VersionFile,
-    send_json,
+    send_json, ContentFilters, FilterCategory, FilterLoader, SearchFilters,
 };
 use crate::error::{Error, Result};
 
@@ -54,17 +54,22 @@ impl Client {
     }
 
     pub async fn search(&self, query: &SearchQuery) -> Result<SearchPage> {
+        self.search_filtered(query, &SearchFilters::default()).await
+    }
+
+    pub async fn search_filtered(&self, query: &SearchQuery, filters: &SearchFilters) -> Result<SearchPage> {
         let index = match query.sort {
             SearchSort::Relevance => "relevance",
             SearchSort::Downloads => "downloads",
             SearchSort::Follows => "follows",
             SearchSort::Newest => "newest",
             SearchSort::Updated => "updated",
+            SearchSort::Popularity | SearchSort::Name => return Err(Error::Other("Unsupported Modrinth sort".into())),
         };
         let request = self.http.get(self.url("/search")).query(&[
             ("query", query.query.clone()),
             ("index", index.to_owned()),
-            ("facets", build_facets(query)?),
+            ("facets", build_filtered_facets(query, filters)?),
             ("offset", query.offset.to_string()),
             ("limit", query.limit.to_string()),
         ]);
@@ -204,6 +209,20 @@ impl Client {
             .collect())
     }
 
+    pub async fn filters(&self, kind: ResourceKind) -> Result<ContentFilters> {
+        let project_type = kind.modrinth_project_type()?;
+        let (categories, loaders): (Vec<RawCategory>, Vec<RawLoader>) = tokio::try_join!(
+            send_json(self.http.get(self.url("/tag/category")).timeout(std::time::Duration::from_secs(15))),
+            send_json(self.http.get(self.url("/tag/loader")).timeout(std::time::Duration::from_secs(15)))
+        )?;
+        Ok(ContentFilters {
+            categories: categories.into_iter().filter(|c| c.project_type == project_type)
+                .map(|c| FilterCategory { id: c.name.clone(), label: c.name, group: c.header, parent_id: None }).collect(),
+            loaders: loaders.into_iter().filter(|l| l.name != "datapack" && l.supported_project_types.iter().any(|t| t == project_type))
+                .map(|l| FilterLoader { id: l.name.clone(), label: l.name }).collect(),
+        })
+    }
+
     /// Loader ids Modrinth knows, as raw strings.
     pub async fn loaders(&self) -> Result<Vec<String>> {
         let raw: Vec<RawLoader> = send_json(self.http.get(self.url("/tag/loader"))).await?;
@@ -221,9 +240,16 @@ fn game_version_id(version: &str) -> String {
 }
 
 /// Facets are AND-ed groups of OR-ed terms; the project type group goes last.
+#[cfg(test)]
 pub(super) fn build_facets(query: &SearchQuery) -> Result<String> {
+    build_filtered_facets(query, &SearchFilters::default())
+}
+
+fn build_filtered_facets(query: &SearchQuery, filters: &SearchFilters) -> Result<String> {
     let mut groups: Vec<Vec<String>> = Vec::new();
-    if !query.loaders.is_empty() {
+    if let Some(loaders) = &filters.loaders {
+        if !loaders.is_empty() { groups.push(loaders.iter().map(|loader| format!("categories:{loader}")).collect()); }
+    } else if !query.loaders.is_empty() {
         groups.push(
             query
                 .loaders
@@ -238,6 +264,9 @@ pub(super) fn build_facets(query: &SearchQuery) -> Result<String> {
     for category in &query.categories {
         groups.push(vec![format!("categories:{category}")]);
     }
+    if filters.open_source { groups.push(vec!["open_source:true".into()]); }
+    if !filters.environments.is_empty() { groups.push(filters.environments.iter().map(|v| format!("environment:{v}")).collect()); }
+    for value in &filters.excluded_disclosures { groups.push(vec![format!("disclosure_types!={value}")]); }
     groups.push(vec![format!(
         "project_type:{}",
         query.kind.modrinth_project_type()?
@@ -442,11 +471,15 @@ impl RawVersion {
 struct RawCategory {
     name: String,
     project_type: String,
+    #[serde(default)]
+    header: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawLoader {
     name: String,
+    #[serde(default)]
+    supported_project_types: Vec<String>,
 }
 
 #[cfg(test)]
@@ -472,6 +505,18 @@ mod tests {
             build_facets(&query()).unwrap(),
             r#"[["categories:fabric","categories:quilt"],["versions:1.21.4"],["categories:optimization"],["project_type:mod"]]"#
         );
+    }
+
+    #[test]
+    fn extended_facets_preserve_group_semantics() {
+        let filters = SearchFilters {
+            loaders: Some(vec!["iris".into(), "optifine".into()]),
+            open_source: true,
+            environments: vec!["client_only".into(), "client_and_server".into()],
+            excluded_disclosures: vec!["ads".into(), "tracking".into()],
+        };
+        assert_eq!(build_filtered_facets(&query(), &filters).unwrap(),
+            r#"[["categories:iris","categories:optifine"],["versions:1.21.4"],["categories:optimization"],["open_source:true"],["environment:client_only","environment:client_and_server"],["disclosure_types!=ads"],["disclosure_types!=tracking"],["project_type:mod"]]"#);
     }
 
     #[test]

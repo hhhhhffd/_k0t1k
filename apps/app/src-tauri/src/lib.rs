@@ -161,6 +161,7 @@ pub fn run() {
             accounts::import_account,
             settings::select_account,
             content::search_content,
+            content::list_content_filters,
             content::get_project,
             content::get_project_versions,
             content::install_version,

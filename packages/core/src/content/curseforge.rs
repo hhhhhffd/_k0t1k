@@ -9,7 +9,7 @@ use serde_json::json;
 use super::{
     Category, Dependency, DependencyKind, Hashes, Loader, Platform, Project, ProjectVersion,
     ReleaseType, ResourceKind, SearchHit, SearchPage, SearchQuery, SearchSort, VersionFile,
-    send_json,
+    send_json, ContentFilters, FilterCategory, FilterLoader,
 };
 use crate::error::{Error, Result};
 
@@ -52,16 +52,17 @@ impl Client {
         let sort_field = match query.sort {
             SearchSort::Relevance => 1,
             SearchSort::Downloads => 6,
-            SearchSort::Follows => 2,
-            // CurseForge has no creation-date sort; "last updated" is the closest.
-            SearchSort::Newest | SearchSort::Updated => 3,
+            SearchSort::Popularity => 2,
+            SearchSort::Updated => 3,
+            SearchSort::Name => 4,
+            SearchSort::Follows | SearchSort::Newest => return Err(Error::Other("Unsupported CurseForge sort".into())),
         };
         let mut params = vec![
             ("gameId", MINECRAFT_GAME_ID.to_string()),
             ("classId", query.kind.curseforge_class_id().to_string()),
             ("searchFilter", query.query.clone()),
             ("sortField", sort_field.to_string()),
-            ("sortOrder", "desc".to_owned()),
+            ("sortOrder", if query.sort == SearchSort::Name { "asc" } else { "desc" }.to_owned()),
             ("index", query.offset.to_string()),
             (
                 "pageSize",
@@ -71,7 +72,7 @@ impl Client {
         if let Some(version) = &query.game_version {
             params.push(("gameVersion", version.clone()));
         }
-        if !query.loaders.is_empty() {
+        if query.game_version.as_ref().is_some_and(|v| !v.is_empty()) && !query.loaders.is_empty() {
             let ids: Vec<_> = query
                 .loaders
                 .iter()
@@ -253,6 +254,19 @@ impl Client {
             .collect())
     }
 
+    pub async fn filters(&self, kind: ResourceKind) -> Result<ContentFilters> {
+        let params = [("gameId", MINECRAFT_GAME_ID.to_string()), ("classId", kind.curseforge_class_id().to_string())];
+        let data: Data<Vec<RawCategory>> = send_json(self.get("/categories").query(&params).timeout(std::time::Duration::from_secs(15))).await?;
+        let loaders = if matches!(kind, ResourceKind::Mod | ResourceKind::Modpack) {
+            [Loader::Fabric, Loader::Quilt, Loader::Forge, Loader::NeoForge].into_iter()
+                .map(|loader| FilterLoader { id: loader.modrinth_id().into(), label: match loader { Loader::Fabric => "Fabric", Loader::Quilt => "Quilt", Loader::Forge => "Forge", Loader::NeoForge => "NeoForge" }.into() }).collect()
+        } else { Vec::new() };
+        Ok(ContentFilters { categories: data.data.into_iter().map(|c| FilterCategory {
+            id: c.id.to_string(), label: c.name, group: None,
+            parent_id: c.parent_category_id.map(|id| id.to_string()),
+        }).collect(), loaders })
+    }
+
     /// Files without a `downloadUrl` need a website page for the user; build it from the project's URL.
     async fn attach_download_pages(&self, versions: &mut [ProjectVersion]) -> Result<()> {
         let mut project_ids: Vec<String> = versions
@@ -341,9 +355,12 @@ struct RawMod {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RawCategory {
     id: u32,
     name: String,
+    #[serde(default)]
+    parent_category_id: Option<u32>,
 }
 
 #[derive(Deserialize)]
