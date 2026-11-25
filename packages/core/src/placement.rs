@@ -26,6 +26,8 @@ pub const OWNED_NAMES: &[&str] = &[
     "settings.json.tmp",
     "accounts.json",
     "accounts.json.tmp",
+    crate::ai::SETTINGS_FILE,
+    "k0t1k-ai.json.tmp",
     "data-dir.txt",
 ];
 

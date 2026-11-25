@@ -684,6 +684,7 @@ export const en = {
     play: 'Play',
     playOn: 'Launch the game and join this server',
   },
+  ai: { provider: 'Provider', model: 'Model', endpoint: 'API URL', key: 'API key or access token', keyHint: 'Optional; kept only for this launcher session. Leave blank to keep the saved key.', vertexHint: 'Vertex requires a current access token and a model-specific endpoint; Google sign-in is not available.', savedKey: 'Session key saved', clearKey: 'Clear session key', save: 'Save', test: 'Test saved settings', saved: 'Settings saved.', tested: 'Connection successful.', error: 'Could not complete the request', configure: 'Configure AI', analyze: 'Analyze with AI', preparing: 'Preparing preview…', preview: 'Review the exact text to send', destination: 'Destination', local: 'Local', remote: 'Remote', send: 'Send for analysis', sending: 'Analyzing…', retry: 'Try again', reopen: 'Return to crash', notConfigured: 'Configure AI before analyzing this crash.', unsaved: 'Save changes before testing.' },
   crash: {
     title: 'The game crashed',
     exitCode: (code: number | null) => (code === null ? 'The game process was ended by a signal.' : `Exit code: ${code}.`),
@@ -841,7 +842,7 @@ export const en = {
     title: 'Settings',
     sections: {
       java: 'Java', memory: 'Memory', jvm: 'JVM arguments', window: 'Window', commands: 'Commands',
-      behavior: 'Behavior', sharedFolders: 'Shared folders', appearance: 'Appearance', storage: 'Storage', about: 'About', network: 'Network',
+      ai: 'AI', behavior: 'Behavior', sharedFolders: 'Shared folders', appearance: 'Appearance', storage: 'Storage', about: 'About', network: 'Network',
     },
     proxyEnable: 'Use a launcher proxy',
     proxyType: 'Proxy type',

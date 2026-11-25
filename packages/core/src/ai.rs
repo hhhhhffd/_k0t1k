@@ -13,6 +13,12 @@ use serde_json::{json, Value};
 use thiserror::Error;
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+pub const SETTINGS_FILE: &str = "k0t1k-ai.json";
+
+/// Atomically persist non-secret AI settings using the shared settings writer.
+pub fn write_settings<T: Serialize>(paths: &crate::paths::Paths, settings: &T) -> crate::error::Result<()> {
+    crate::settings::write_json_atomic(&paths.root().join(SETTINGS_FILE), settings)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Provider {
@@ -105,11 +111,20 @@ impl Sender {
         {
             return Err(ChatError::Configuration("API key required"));
         }
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(timeout)
-            .build()
-            .map_err(|_| ChatError::Transport)?;
+            .timeout(timeout);
+        if loopback {
+            builder = builder.no_proxy();
+        }
+        if host == "localhost" {
+            use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+            builder = builder.resolve_to_addrs("localhost", &[
+                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            ]);
+        }
+        let client = builder.build().map_err(|_| ChatError::Transport)?;
         Ok(Self {
             client,
             endpoint: url,

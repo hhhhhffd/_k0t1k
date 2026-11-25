@@ -889,3 +889,7 @@ export interface RepairReport {
 }
 
 export type WindowControlsSide = 'left' | 'right'
+
+export type AiProvider = 'ollama' | 'openAiCompatible' | 'claude' | 'gemini' | 'geminiVertex'
+export interface AiSettings { provider: AiProvider; endpoint: string; model: string; hasKey: boolean; configured: boolean }
+export interface AiCrashPreview { destination: string; provider: AiProvider; model: string; local: boolean; text: string }

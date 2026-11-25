@@ -115,6 +115,7 @@ pub struct GameInstall {
 #[derive(Clone)]
 pub struct AppState {
     pub paths: Paths,
+    pub ai: Arc<Mutex<crate::ai::AiState>>,
     pub location: DataLocation,
     pub http: reqwest::Client,
     pub instances: Arc<InstanceManager>,
@@ -183,7 +184,12 @@ impl AppState {
         } else { None };
         let http = k0t1k_core::download::http_client_with_proxy_auth(&proxy, proxy_auth.as_ref())?;
         let key = CURSEFORGE_API_KEY.filter(|key| !key.is_empty());
+        let ai = crate::ai::AiState::load(&paths).unwrap_or_else(|error| {
+            tracing::warn!("AI settings could not be loaded: {error}");
+            crate::ai::AiState::default()
+        });
         Ok(Self {
+            ai: Arc::new(Mutex::new(ai)),
             instances: Arc::new(InstanceManager::new(paths.clone())),
             clients: Arc::new(Clients::new(http.clone(), key)?),
             paths,
@@ -389,6 +395,25 @@ impl AppState {
         let log = logs.sessions.get(&session_id)?;
         let lines = log.lines.iter().map(|entry| entry.line.clone()).collect();
         Some((lines, log.crash.as_ref().and_then(|crash| crash.crash_report.clone()), log.secrets.clone()))
+    }
+
+    /// Only the retained log for this crash is AI context. Reports from a shared game directory
+    /// may belong to a different session or have been replaced since the crash.
+    pub fn ai_crash_material(&self, session_id: SessionId, limit: usize) -> Option<(Option<i32>, String, Vec<String>)> {
+        let logs = self.logs();
+        let log = logs.sessions.get(&session_id)?;
+        let exit_code = log.crash.as_ref()?.exit_code;
+        let mut bytes = 0usize;
+        let count = log.lines.iter().rev().take_while(|line| {
+            bytes = bytes.saturating_add(line.line.len()).saturating_add(1);
+            bytes <= limit
+        }).count();
+        let mut text = String::with_capacity(bytes.min(limit));
+        for line in log.lines.iter().skip(log.lines.len() - count) {
+            text.push_str(&line.line);
+            text.push('\n');
+        }
+        Some((exit_code, text, log.secrets.clone()))
     }
 
     pub fn log_lines(&self, session_id: SessionId) -> Vec<LogLine> {

@@ -1,6 +1,7 @@
 // In-browser mock backend, used automatically when the app runs outside Tauri.
 // It implements the same commands/events as the Rust side so the UI can be developed in a browser.
 import type {
+  AiSettings, AiCrashPreview,
   Account,
   ClientId,
   ContentFilterOptions,
@@ -610,11 +611,28 @@ function exportEntries(inst: Instance, dir: string): ExportEntry[] {
     .sort((x, y) => Number(y.isDir) - Number(x.isDir) || x.name.localeCompare(y.name))
 }
 
+let aiSettings: AiSettings = { provider: 'ollama', endpoint: 'http://127.0.0.1:11434/api/chat', model: '', hasKey: false, configured: false }
+
 // ---- command table ----
 async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Record<string, string>): Promise<unknown> {
   await sleep(60)
   const a: Args = input instanceof Uint8Array ? {} : input
   switch (cmd) {
+    case 'get_ai_settings': return clone(aiSettings)
+    case 'save_ai_settings': {
+      const next = a.settings as Pick<AiSettings, 'provider' | 'endpoint' | 'model'>
+      const sameBinding = next.provider === aiSettings.provider && next.endpoint === aiSettings.endpoint
+      const hasKey = typeof a.apiKey === 'string' ? a.apiKey.length > 0 : sameBinding && aiSettings.hasKey
+      aiSettings = { ...next, hasKey, configured: !!next.endpoint.trim() && !!next.model.trim() && (next.provider === 'ollama' || hasKey) }
+      return clone(aiSettings)
+    }
+    case 'ai_test_connection':
+      if (!aiSettings.configured) throw new Error('AI is not configured')
+      return undefined
+    case 'prepare_ai_crash':
+      if (!aiSettings.configured) throw new Error('AI is not configured')
+      return { destination: aiSettings.endpoint, provider: aiSettings.provider, model: aiSettings.model, local: aiSettings.provider === 'ollama', text: `Mock crash log for session ${String(a.sessionId)}` } satisfies AiCrashPreview
+    case 'analyze_ai_crash': return a.language === 'ru' ? 'Пример анализа: проверьте журнал и установленные моды.' : 'Example diagnosis: check the log and installed mods.'
     case 'list_instances': return clone({ instances, errors: [] })
     case 'create_instance': {
       const r = a.request as CreateInstanceRequest

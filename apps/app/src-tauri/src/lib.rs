@@ -1,4 +1,5 @@
 mod accounts;
+mod ai;
 mod clients;
 mod cmdline;
 mod content;
@@ -99,6 +100,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ai::get_ai_settings,
+            ai::save_ai_settings,
+            ai::ai_test_connection,
+            ai::prepare_ai_crash,
+            ai::analyze_ai_crash,
             instances::list_instances,
             instances::create_instance,
             instances::rename_instance,

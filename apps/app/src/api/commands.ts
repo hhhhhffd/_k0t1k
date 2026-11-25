@@ -171,6 +171,7 @@
  */
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type {
+  AiSettings, AiCrashPreview,
   Account,
   AddFilesReport,
   AvailableUpdate,
@@ -598,3 +599,9 @@ export async function onDragDrop(cb: (event: DragDropEvent) => void): Promise<Un
   const backend = await loadBackend()
   return backend.dragDrop(cb)
 }
+
+export const getAiSettings = () => call<AiSettings>('get_ai_settings')
+export const saveAiSettings = (settings: Pick<AiSettings, 'provider' | 'endpoint' | 'model'>, apiKey: string | null) => call<AiSettings>('save_ai_settings', { settings, apiKey })
+export const aiTestConnection = () => call<void>('ai_test_connection')
+export const prepareAiCrash = (sessionId: SessionId) => call<AiCrashPreview>('prepare_ai_crash', { sessionId })
+export const analyzeAiCrash = (sessionId: SessionId, preview: AiCrashPreview, language: 'ru' | 'en') => call<string>('analyze_ai_crash', { sessionId, preview, language })

@@ -10,6 +10,7 @@ import CommandFields from '../components/fields/CommandFields.vue'
 import MemoryFields from '../components/fields/MemoryFields.vue'
 import WindowFields from '../components/fields/WindowFields.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import AiSettings from '../components/AiSettings.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import ThemeEditor from '../components/ThemeEditor.vue'
@@ -53,7 +54,7 @@ const iconSetOptions = computed(() => [
 const route = useRoute()
 const router = useRouter()
 
-const sectionIds = ['java', 'memory', 'jvm', 'window', 'commands', 'network', 'behavior', 'sharedFolders', 'appearance', 'storage', 'about'] as const
+const sectionIds = ['java', 'memory', 'jvm', 'window', 'commands', 'network', 'ai', 'behavior', 'sharedFolders', 'appearance', 'storage', 'about'] as const
 type Section = (typeof sectionIds)[number]
 const sectionIcons = {
   java: Coffee,
@@ -62,6 +63,7 @@ const sectionIcons = {
   window: AppWindow,
   commands: Terminal,
   network: Link,
+  ai: Zap,
   behavior: Zap,
   sharedFolders: FolderSync,
   appearance: Palette,
@@ -77,6 +79,7 @@ function storedSection() {
     return null
   }
 }
+watch(() => route.hash, (hash) => { const next = asSection(hash.slice(1)); if (next) section.value = next })
 // The hash survives a reload of the window; localStorage covers opening Settings without one.
 const section = ref<Section>(asSection(route.hash.slice(1)) ?? storedSection() ?? 'java')
 watch(
@@ -347,6 +350,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
 
     <div class="flex min-w-0 max-w-5xl flex-1 flex-col gap-4">
       <h2 class="text-[17px] font-bold">{{ t.settings.sections[section] }}</h2>
+      <AiSettings v-if="section === 'ai'" />
 
       <template v-if="section === 'java'">
         <section class="card flex flex-col gap-3 p-4">
@@ -657,7 +661,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
         <p v-if="restartNeeded" class="rounded-lg border border-warn/50 bg-warn/10 px-4 py-3 text-warn" role="status">{{ t.settings.restartNotice }}</p>
       </template>
 
-      <template v-else>
+      <template v-else-if="section === 'about'">
       <section class="card flex items-start gap-4 p-4">
         <img :src="mascot" alt="" class="pixelated size-20" />
         <div class="flex flex-col gap-1">
