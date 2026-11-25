@@ -174,6 +174,36 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_shared_resource_does_not_delete_a_private_copy() {
+        use crate::content::{ResourceKind, delete_resource, scan_resources};
+
+        for (folder, kind) in [
+            (SharedFolder::Resourcepacks, ResourceKind::ResourcePack),
+            (SharedFolder::Shaderpacks, ResourceKind::ShaderPack),
+        ] {
+            let (_dir, paths, first) = setup();
+            let second = paths.instances_dir().join("b/minecraft");
+            let private = paths.instances_dir().join("c/minecraft");
+            enable_shared(&paths, &first, folder).unwrap();
+            enable_shared(&paths, &second, folder).unwrap();
+            std::fs::create_dir_all(private.join(folder.dir_name())).unwrap();
+            std::fs::write(first.join(folder.dir_name()).join("same.zip"), b"shared").unwrap();
+            std::fs::write(private.join(folder.dir_name()).join("same.zip"), b"private").unwrap();
+            std::fs::write(first.join("options.txt"), "resourcePacks:[first]").unwrap();
+            std::fs::write(second.join("options.txt"), "resourcePacks:[second]").unwrap();
+
+            assert_eq!(scan_resources(&first, kind).unwrap().len(), 1);
+            assert_eq!(scan_resources(&second, kind).unwrap().len(), 1);
+            delete_resource(&first, kind, "same.zip").unwrap();
+            assert!(scan_resources(&first, kind).unwrap().is_empty());
+            assert!(scan_resources(&second, kind).unwrap().is_empty());
+            assert_eq!(std::fs::read(private.join(folder.dir_name()).join("same.zip")).unwrap(), b"private");
+            assert_eq!(std::fs::read_to_string(first.join("options.txt")).unwrap(), "resourcePacks:[first]");
+            assert_eq!(std::fs::read_to_string(second.join("options.txt")).unwrap(), "resourcePacks:[second]");
+        }
+    }
+
+    #[test]
     fn existing_packs_are_moved_not_lost_or_overwritten() {
         let (_dir, paths, game) = setup();
         let shared = paths.shared_dir().join("resourcepacks");
