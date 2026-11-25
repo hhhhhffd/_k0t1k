@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowUpRight, Circle, Copy, Crop, Droplet, EyeOff, Grid3X3, Hash, Highlighter, Minus, MousePointer2, Pencil, Redo2, Save, Square, Trash2, Type, Undo2 } from '@lucide/vue'
+import { ArrowUpRight, Circle, Copy, Crop, Droplet, EyeOff, Grid3X3, Hash, Highlighter, Minus, MousePointer2, Pencil, Plus, Redo2, Save, Square, Trash2, Type, Undo2 } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import * as api from '../api/commands'
@@ -8,7 +8,7 @@ import { t } from '../i18n'
 import { useTasksStore } from '../stores/tasks'
 import { errorMessage } from '../utils/format'
 import { loadScreenshotImage } from '../utils/screenshotImage'
-import { boundsBetween, hitMark, markBounds, translateMark, type Bounds, type DrawTool, type Mark, type Point } from '../utils/screenshotEditor'
+import { boundsBetween, hitMark, hitResizeHandle, markBounds, resizeMark, selectionHandles, translateMark, type Bounds, type DrawTool, type Mark, type Point, type ResizeHandle } from '../utils/screenshotEditor'
 import MediaActions from './MediaActions.vue'
 import ModalDialog from './ModalDialog.vue'
 
@@ -16,8 +16,10 @@ type EditItem = { source: MediaSource; instanceId: string | null; fileName: stri
 type Tool = 'select' | 'crop' | DrawTool
 type Snapshot = { crop: Bounds; marks: Mark[] }
 type Gesture = { pointer: number; start: Point; end: Point } & (
-  { mode: 'draw'; mark: Mark } | { mode: 'move'; index: number; original: Mark } | { mode: 'crop' }
+  { mode: 'draw'; mark: Mark } | { mode: 'move'; index: number; original: Mark } |
+  { mode: 'resize'; index: number; original: Mark; corner: ResizeHandle } | { mode: 'crop' }
 )
+type TextDraft = { point: Point; value: string; index: number | null }
 
 const props = defineProps<{ item: EditItem; inline?: boolean; shared?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [fileName: string]; changed: [] }>()
@@ -40,8 +42,13 @@ const selected = ref<number | null>(null)
 const tool = ref<Tool>('arrow')
 const color = ref('#ff5147')
 const width = ref(4)
-const text = ref('')
-const zoom = ref<'fit' | 'actual'>('fit')
+const fontSize = ref(32)
+const blurRadius = ref(10)
+const manualStep = ref<number | null>(null)
+const textDraft = ref<TextDraft | null>(null)
+const resizeHover = ref<ResizeHandle | null>(null)
+const zoomLevels = [0.25, 0.5, 0.75, 1, 1.5, 2, 3]
+const zoom = ref<number | 'fit'>('fit')
 const viewport = ref<HTMLElement | null>(null)
 const available = ref({ width: 1, height: 1 })
 const canvas = ref<HTMLCanvasElement | null>(null)
@@ -50,7 +57,7 @@ const loading = ref(true)
 const busy = ref(false)
 const discard = ref(false)
 let discardAction: (() => void) | null = null
-const textInput = ref<HTMLInputElement | null>(null)
+const textInput = ref<HTMLTextAreaElement | null>(null)
 let observer: ResizeObserver | undefined
 let keepActive: ReturnType<typeof setInterval> | undefined
 let repaint = 0
@@ -60,19 +67,43 @@ let previewRunning = false
 const preview = shallowRef<ImageBitmap | null>(null)
 const previewState = shallowRef<Snapshot | null>(null)
 const previewPending = ref(false)
+const previewAtFullResolution = ref(false)
 const focusBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null
 
-const dirty = computed(() => !!current.value && current.value !== lastExported.value)
-const activeMark = computed(() => selected.value === null ? null : current.value?.marks[selected.value] ?? null)
-const scale = computed(() => {
-  const crop = current.value?.crop
-  if (!crop || zoom.value === 'actual') return 1
-  return Math.min(1, available.value.width / crop.width, available.value.height / crop.height)
+const dirty = computed(() => {
+  const draft = textDraft.value
+  const before = draft?.index === null || draft?.index === undefined ? '' : current.value?.marks[draft.index]?.text ?? ''
+  return (!!current.value && current.value !== lastExported.value) || (!!draft && draft.value !== before)
 })
+const activeMark = computed(() => selected.value === null ? null : current.value?.marks[selected.value] ?? null)
+const styleTool = computed(() => tool.value === 'select' ? activeMark.value?.kind : tool.value)
+const shownFontSize = computed(() => activeMark.value?.fontSize ?? (activeMark.value ? Math.max(12, activeMark.value.width) : fontSize.value))
+const shownBlurRadius = computed(() => activeMark.value?.blurRadius ?? (activeMark.value ? Math.max(1, activeMark.value.width / 2) : blurRadius.value))
+const nextStep = computed(() => manualStep.value ?? Math.min(10000, (current.value?.marks ?? []).reduce((max, mark) => Math.max(max, mark.step ?? 0), 0) + 1))
+const scale = computed(() => {
+  if (zoom.value !== 'fit') return zoom.value
+  const crop = current.value?.crop
+  return crop ? Math.min(1, available.value.width / crop.width, available.value.height / crop.height) : 1
+})
+const fullResolution = computed(() => {
+  const crop = current.value?.crop
+  return scale.value >= 1 || (!!crop && Math.max(crop.width, crop.height) * scale.value > 1600)
+})
+const previewReady = computed(() => !!preview.value && previewState.value === current.value && previewAtFullResolution.value === fullResolution.value)
+const resizeCursor = computed(() => gesture.value?.mode === 'resize' ? gesture.value.corner : resizeHover.value)
 const canvasStyle = computed(() => ({
   width: `${Math.max(1, (current.value?.crop.width ?? 1) * scale.value)}px`,
   height: `${Math.max(1, (current.value?.crop.height ?? 1) * scale.value)}px`,
+  cursor: resizeCursor.value ? `${resizeCursor.value}-resize` : undefined,
 }))
+const draftStyle = computed(() => {
+  const draft = textDraft.value, crop = current.value?.crop
+  if (!draft || !crop) return {}
+  const width = Math.min(300, Math.max(140, available.value.width))
+  const left = Math.max(0, Math.min(crop.width * scale.value - width, (draft.point.x - crop.x) * scale.value))
+  const top = Math.max(0, Math.min(crop.height * scale.value - 120, (draft.point.y - crop.y) * scale.value))
+  return { left: `${left}px`, top: `${top}px`, width: `${width}px` }
+})
 
 function notifyEditing() {
   void api.noteUpdateActivity().catch((error: unknown) => console.warn('cannot report screenshot editing activity', error))
@@ -106,6 +137,7 @@ function nativeEdit(state: Snapshot) {
       tool: mark.kind, points: mark.points,
       color: [1, 3, 5].map(offset => parseInt(mark.color.slice(offset, offset + 2), 16)).concat(255) as [number, number, number, number],
       width: mark.width, text: mark.text ?? '', step: mark.step ?? 0,
+      fontSize: mark.fontSize, blurRadius: mark.blurRadius,
     })),
   }
 }
@@ -119,13 +151,15 @@ async function updatePreview() {
     while (!disposed) {
       const revision = previewRevision
       const state = current.value
+      const full = fullResolution.value
       if (!state) break
       try {
-        const bytes = await api.previewScreenshotEdit(props.item, nativeEdit(state))
+        const bytes = await api.previewScreenshotEdit(props.item, nativeEdit(state), full)
         const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
         if (disposed || revision !== previewRevision) { bitmap.close(); continue }
         preview.value?.close()
         preview.value = bitmap
+        previewAtFullResolution.value = full
         previewState.value = state
         error.value = ''
       } catch (e) {
@@ -139,15 +173,19 @@ async function updatePreview() {
     previewPending.value = false
   }
 }
-watch(current, state => { if (state) void updatePreview() }, { flush: 'sync' })
+watch([current, fullResolution], ([state]) => { if (state) void updatePreview() }, { flush: 'sync' })
 
-function draftMarks(state: Snapshot) {
-  const drag = gesture.value
-  if (drag?.mode === 'draw') return [...state.marks, drag.mark]
-  if (drag?.mode === 'move') {
-    return state.marks.map((mark, i) => i === drag.index ? translateMark(drag.original, drag.end.x - drag.start.x, drag.end.y - drag.start.y) : mark)
+function transformMark(drag: Extract<Gesture, { original: Mark }>): Mark {
+  const image = original.value, mark = drag.original
+  if (!image) return mark
+  const dx = drag.end.x - drag.start.x, dy = drag.end.y - drag.start.y
+  if (drag.mode === 'resize') {
+    const handle = selectionHandles(mark).find(handle => handle.corner === drag.corner)!
+    return resizeMark(mark, drag.corner, { x: handle.point.x + dx, y: handle.point.y + dy }, image)
   }
-  return state.marks
+  const xs = mark.points.map(point => point.x), ys = mark.points.map(point => point.y)
+  return translateMark(mark, Math.max(-Math.min(...xs), Math.min(image.width - Math.max(...xs), dx)),
+    Math.max(-Math.min(...ys), Math.min(image.height - Math.max(...ys), dy)))
 }
 
 // Feedback while dragging; the committed shape is still rendered by Rust.
@@ -197,7 +235,7 @@ function queuePaint() {
     const state = current.value
     const image = preview.value
     const target = canvas.value
-    if (!state || !image || !target || previewState.value !== state) return
+    if (!state || !image || !target || !previewReady.value) return
     if (target.width !== image.width) target.width = image.width
     if (target.height !== image.height) target.height = image.height
     const ctx = target.getContext('2d')
@@ -206,14 +244,12 @@ function queuePaint() {
     ctx.clearRect(0, 0, target.width, target.height)
     ctx.drawImage(image, 0, 0)
     ctx.scale(image.width / state.crop.width, image.height / state.crop.height)
-    const marks = draftMarks(state)
     const drag = gesture.value
     if (drag?.mode === 'draw') paintDraft(ctx, drag.mark, state.crop)
-    const bounds = drag?.mode === 'crop'
-      ? boundsBetween(drag.start, drag.end)
-      : tool.value === 'select' && selected.value !== null && marks[selected.value]
-        ? markBounds(marks[selected.value]!)
-        : null
+    const mark = drag?.mode === 'move' || drag?.mode === 'resize'
+      ? transformMark(drag)
+      : tool.value === 'select' ? activeMark.value : null
+    const bounds = drag?.mode === 'crop' ? boundsBetween(drag.start, drag.end) : mark ? markBounds(mark) : null
     if (!bounds) return
     ctx.save()
     const unit = 1 / Math.max(scale.value, 0.05)
@@ -223,6 +259,17 @@ function queuePaint() {
     ctx.shadowColor = '#151515'
     ctx.shadowBlur = 3
     ctx.strokeRect(bounds.x - state.crop.x, bounds.y - state.crop.y, bounds.width, bounds.height)
+    if (mark) {
+      ctx.setLineDash([])
+      ctx.shadowBlur = 0
+      ctx.fillStyle = '#fff'
+      ctx.strokeStyle = '#172222'
+      for (const { point } of selectionHandles(mark)) {
+        const x = point.x - state.crop.x - 4 * unit, y = point.y - state.crop.y - 4 * unit
+        ctx.fillRect(x, y, 8 * unit, 8 * unit)
+        ctx.strokeRect(x, y, 8 * unit, 8 * unit)
+      }
+    }
     ctx.restore()
   })
 }
@@ -236,7 +283,7 @@ function commit(next: Snapshot) {
 }
 function undo() {
   const before = previous.value[previous.value.length - 1]
-  if (!before || !current.value || busy.value) return
+  if (!before || !current.value || busy.value || textDraft.value) return
   following.value = [...following.value, current.value]
   previous.value = previous.value.slice(0, -1)
   current.value = before
@@ -245,7 +292,7 @@ function undo() {
 }
 function redo() {
   const after = following.value[following.value.length - 1]
-  if (!after || !current.value || busy.value) return
+  if (!after || !current.value || busy.value || textDraft.value) return
   previous.value = [...previous.value, current.value].slice(-MAX_HISTORY)
   following.value = following.value.slice(0, -1)
   current.value = after
@@ -253,12 +300,40 @@ function redo() {
   gesture.value = null
 }
 function choose(kind: Tool) {
+  if (textDraft.value) applyText()
   tool.value = kind
+  resizeHover.value = null
   if (kind !== 'select') selected.value = null
-  if (kind === 'text') void nextTick(() => textInput.value?.focus())
 }
 
-function pointAt(event: PointerEvent): Point | null {
+function setZoom(value: number | 'fit', anchor?: Point) {
+  const target = canvas.value, view = viewport.value
+  if (value === zoom.value) return
+  if (!target || !view) { zoom.value = value; return }
+  const rect = target.getBoundingClientRect(), windowRect = view.getBoundingClientRect()
+  const centre = anchor ?? { x: windowRect.left + windowRect.width / 2, y: windowRect.top + windowRect.height / 2 }
+  const x = Math.max(0, Math.min(1, (centre.x - rect.left) / rect.width))
+  const y = Math.max(0, Math.min(1, (centre.y - rect.top) / rect.height))
+  zoom.value = value
+  void nextTick(() => {
+    const next = target.getBoundingClientRect()
+    view.scrollLeft += next.left + x * next.width - centre.x
+    view.scrollTop += next.top + y * next.height - centre.y
+  })
+}
+function stepZoom(direction: number, anchor?: Point) {
+  if (gesture.value) return
+  const levels = direction > 0 ? zoomLevels : [...zoomLevels].reverse()
+  const next = levels.find(level => direction > 0 ? level > scale.value + 0.01 : level < scale.value - 0.01)
+  if (next !== undefined) setZoom(next, anchor)
+}
+function wheelZoom(event: WheelEvent) {
+  if (!event.ctrlKey && !event.metaKey) return
+  event.preventDefault()
+  stepZoom(event.deltaY < 0 ? 1 : -1, { x: event.clientX, y: event.clientY })
+}
+
+function pointAt(event: MouseEvent): Point | null {
   const crop = current.value?.crop
   const rect = canvas.value?.getBoundingClientRect()
   if (!crop || !rect || !rect.width || !rect.height) return null
@@ -268,45 +343,84 @@ function pointAt(event: PointerEvent): Point | null {
     y: crop.y + clamp((event.clientY - rect.top) * crop.height / rect.height, crop.height),
   }
 }
+function startText(point: Point, index: number | null = null) {
+  const mark = index === null ? null : current.value?.marks[index]
+  textDraft.value = { point, index, value: mark?.text ?? '' }
+  void nextTick(() => { textInput.value?.focus(); if (mark) textInput.value?.select() })
+}
+function applyText() {
+  const draft = textDraft.value, state = current.value
+  if (!draft || !state) return
+  const text = draft.value.trim()
+  textDraft.value = null
+  if (text) {
+    const marks = draft.index === null
+      ? [...state.marks, { kind: 'text' as const, points: [draft.point], color: color.value, width: width.value, fontSize: fontSize.value, text }]
+      : state.marks.map((mark, index) => index === draft.index ? { ...mark, text } : mark)
+    commit({ ...state, marks })
+  }
+  canvas.value?.focus({ preventScroll: true })
+}
+function editTextAt(event: MouseEvent) {
+  if (tool.value !== 'select' || !current.value || busy.value || textDraft.value) return
+  const p = pointAt(event)
+  if (!p) return
+  const marks = current.value.marks
+  let index = marks.length - 1
+  while (index >= 0 && !hitMark(marks[index]!, p, 5 / scale.value)) index--
+  const mark = marks[index]
+  if (mark?.kind === 'text' && mark.points[0]) {
+    selected.value = index
+    startText(mark.points[0], index)
+  }
+}
 function pointerDown(event: PointerEvent) {
-  if (event.button !== 0 || !event.isPrimary || !current.value || busy.value || previewState.value !== current.value || gesture.value) return
+  if (event.button !== 0 || !event.isPrimary || !current.value || busy.value || !previewReady.value || gesture.value) return
+  if (textDraft.value) { textInput.value?.focus(); return }
   const point = pointAt(event)
   if (!point) return
   const state = current.value
   const kind = tool.value
   cancelDiscard()
-  if (kind === 'text' && !text.value.trim()) {
-    textInput.value?.focus()
-    return
-  }
+  if (kind === 'text') { startText(point); return }
   canvas.value?.focus({ preventScroll: true })
-  if (kind === 'text' || kind === 'step') {
-    const step = state.marks.reduce((max, mark) => Math.max(max, mark.step ?? 0), 0) + 1
-    const mark: Mark = { kind, points: [point], color: color.value, width: width.value,
-      ...(kind === 'text' ? { text: text.value.trim() } : { step }) }
+  if (kind === 'step') {
+    const step = nextStep.value
+    const mark: Mark = { kind, points: [point], color: color.value, width: width.value, fontSize: fontSize.value, step }
     commit({ ...state, marks: [...state.marks, mark] })
+    if (manualStep.value !== null) manualStep.value = Math.min(10000, step + 1)
     return
   }
   const start = { pointer: event.pointerId, start: point, end: point }
   if (kind === 'select') {
-    let index = state.marks.length - 1
-    const tolerance = Math.max(4, 6 / scale.value)
-    while (index >= 0 && !hitMark(state.marks[index]!, point, tolerance)) index--
-    selected.value = index < 0 ? null : index
-    if (index < 0) return
-    gesture.value = { ...start, mode: 'move', index, original: state.marks[index]! }
+    const active = activeMark.value, activeIndex = selected.value
+    const corner = active && hitResizeHandle(active, point, 8 / scale.value)
+    if (corner && active && activeIndex !== null) {
+      gesture.value = { ...start, mode: 'resize', index: activeIndex, original: active, corner }
+    } else {
+      let index = state.marks.length - 1
+      const tolerance = Math.max(4, 6 / scale.value)
+      while (index >= 0 && !hitMark(state.marks[index]!, point, tolerance)) index--
+      selected.value = index < 0 ? null : index
+      if (index < 0) return
+      gesture.value = { ...start, mode: 'move', index, original: state.marks[index]! }
+    }
   } else if (kind === 'crop') {
     gesture.value = { ...start, mode: 'crop' }
   } else {
-    gesture.value = { ...start, mode: 'draw', mark: { kind, points: [point], color: kind === 'redact' ? '#000000' : color.value, width: width.value } }
+    gesture.value = { ...start, mode: 'draw', mark: { kind, points: [point], color: kind === 'redact' ? '#000000' : color.value, width: width.value,
+      ...(kind === 'blur' ? { blurRadius: blurRadius.value } : {}) } }
   }
   canvas.value?.setPointerCapture(event.pointerId)
 }
 function pointerMove(event: PointerEvent) {
   const drag = gesture.value
-  if (!drag || drag.pointer !== event.pointerId) return
   const end = pointAt(event)
-  if (!end) return
+  if (!drag) {
+    resizeHover.value = end && tool.value === 'select' && activeMark.value ? hitResizeHandle(activeMark.value, end, 8 / scale.value) : null
+    return
+  }
+  if (drag.pointer !== event.pointerId || !end) return
   if (drag.mode === 'draw') {
     const points = drag.mark.points
     const next = drag.mark.kind === 'pen' ? [...points.slice(-4095), end] : [drag.start, end]
@@ -323,12 +437,9 @@ function pointerUp(event: PointerEvent) {
   const dx = drag.end.x - drag.start.x, dy = drag.end.y - drag.start.y
   if (drag.mode === 'draw') {
     if (drag.mark.kind === 'pen' || Math.hypot(dx, dy) >= 1) commit({ ...state, marks: [...state.marks, drag.mark] })
-  } else if (drag.mode === 'move' && Math.hypot(dx, dy) >= 1 && original.value) {
-    const xs = drag.original.points.map(point => point.x)
-    const ys = drag.original.points.map(point => point.y)
-    const safeX = Math.max(-Math.min(...xs), Math.min(original.value.width - Math.max(...xs), dx))
-    const safeY = Math.max(-Math.min(...ys), Math.min(original.value.height - Math.max(...ys), dy))
-    commit({ ...state, marks: state.marks.map((mark,i) => i === drag.index ? translateMark(mark, safeX, safeY) : mark) })
+  } else if ((drag.mode === 'move' || drag.mode === 'resize') && Math.hypot(dx, dy) >= 1) {
+    const transformed = transformMark(drag)
+    commit({ ...state, marks: state.marks.map((mark, i) => i === drag.index ? transformed : mark) })
   } else if (drag.mode === 'crop') {
     const b = boundsBetween(drag.start, drag.end)
     if (b.width < 2 || b.height < 2) return
@@ -339,21 +450,38 @@ function pointerUp(event: PointerEvent) {
 }
 function deleteMark() {
   const index = selected.value
-  if (index === null || !current.value || busy.value) return
+  if (index === null || !current.value || busy.value || textDraft.value) return
   commit({ ...current.value, marks: current.value.marks.filter((_, i) => i !== index) })
   selected.value = null
 }
-function changeText(event: SubmitEvent) {
-  if (!(event.currentTarget instanceof HTMLFormElement)) return
-  const value = String(new FormData(event.currentTarget).get('text') ?? '')
-  if (!current.value || selected.value === null || activeMark.value?.kind !== 'text' || !value.trim()) return
-  const index = selected.value
-  commit({ ...current.value, marks: current.value.marks.map((mark,i) => i === index ? { ...mark, text: value.trim() } : mark) })
+function updateSelected(patch: Partial<Pick<Mark, 'fontSize' | 'blurRadius' | 'step'>>) {
+  const state = current.value, index = selected.value
+  if (!state || index === null || busy.value || gesture.value) return
+  commit({ ...state, marks: state.marks.map((mark, i) => i === index ? { ...mark, ...patch } : mark) })
+}
+function readNumber(event: Event, min: number, max: number, fallback: number) {
+  const value = (event.currentTarget as HTMLInputElement).valueAsNumber
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : fallback
+}
+function changeFontSize(event: Event) {
+  const value = readNumber(event, 8, 256, shownFontSize.value)
+  fontSize.value = value
+  if (activeMark.value?.kind === 'text' || activeMark.value?.kind === 'step') updateSelected({ fontSize: value })
+}
+function changeBlurRadius(event: Event) {
+  const value = readNumber(event, 1, 40, shownBlurRadius.value)
+  blurRadius.value = value
+  if (activeMark.value?.kind === 'blur') updateSelected({ blurRadius: value })
+}
+function changeStep(event: Event) {
+  const value = readNumber(event, 1, 10000, activeMark.value?.step ?? nextStep.value)
+  if (activeMark.value?.kind === 'step') updateSelected({ step: value })
+  else manualStep.value = value
 }
 
 async function output(copy: boolean) {
   const state = current.value
-  if (!state || busy.value || gesture.value || previewPending.value || previewState.value !== state) return
+  if (!state || busy.value || gesture.value || textDraft.value || previewPending.value || !previewReady.value) return
   busy.value = true
   error.value = ''
   try {
@@ -413,8 +541,9 @@ function onKey(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopImmediatePropagation()
-    if (gesture.value) gesture.value = null
-    else if (discard.value) cancelDiscard()
+    if (discard.value) cancelDiscard()
+    else if (gesture.value) gesture.value = null
+    else if (textDraft.value) { textDraft.value = null; canvas.value?.focus({ preventScroll: true }) }
     else requestClose()
     return
   }
@@ -468,7 +597,7 @@ onBeforeUnmount(() => {
       <button class="btn btn-ghost" type="button" @click="requestClose">{{ t.common.close }}</button>
     </header>
     <div class="shrink-0 border-b border-line px-3 py-2">
-      <MediaActions inline :item="item" :shared="shared || item.instanceId === null" :protect-original="dirty || busy || !!gesture" @changed="emit('changed')" />
+      <MediaActions inline in-editor :item="item" :shared="shared || item.instanceId === null" :protect-original="dirty || busy || !!gesture" @changed="emit('changed')" />
     </div>
     <div class="flex shrink-0 flex-wrap items-center gap-1 border-b border-line p-2" role="group" :aria-label="t.editor.toolbar">
       <button v-for="entry in tools" :key="entry.kind" type="button" class="btn btn-ghost btn-icon"
@@ -483,25 +612,43 @@ onBeforeUnmount(() => {
     </div>
     <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-3 py-2 text-[12px]">
       <label class="flex items-center gap-1.5"><span>{{ t.editor.color }}</span><input v-model="color" type="color" class="h-7 w-9 cursor-pointer" /></label>
-      <label class="flex items-center gap-1.5"><span>{{ t.editor.width }}</span><input v-model.number="width" type="range" min="1" max="20" class="w-20" /><span class="w-5 tabular-nums text-muted">{{ width }}</span></label>
-      <label v-if="tool === 'text'" class="flex min-w-48 flex-1 items-center gap-2"><span>{{ t.editor.text }}</span><input ref="textInput" v-model="text" class="input min-w-0" maxlength="300" :placeholder="t.editor.textHint" /></label>
-      <form v-else-if="tool === 'select' && activeMark?.kind === 'text'" class="flex min-w-48 flex-1 items-center gap-2" @submit.prevent="changeText">
-        <label class="flex min-w-0 flex-1 items-center gap-2"><span>{{ t.editor.text }}</span><input :key="`${selected}-${activeMark.text}`" name="text" :value="activeMark.text" required maxlength="300" class="input min-w-0" /></label>
-        <button class="btn" type="submit">{{ t.common.save }}</button>
-      </form>
-      <button class="btn ml-auto" type="button" @click="zoom = zoom === 'fit' ? 'actual' : 'fit'" :title="t.editor.zoom">
-        {{ zoom === 'fit' ? t.editor.fit : '100%' }}
-      </button>
+      <template v-if="styleTool === 'text' || styleTool === 'step'">
+        <label class="flex items-center gap-1.5"><span>{{ styleTool === 'step' ? t.editor.stepSize : t.editor.fontSize }}</span><input :value="shownFontSize" type="number" min="8" max="256" class="input w-20" @change="changeFontSize" /> px</label>
+        <label v-if="styleTool === 'step'" class="flex items-center gap-1.5"><span>{{ t.editor.stepNumber }}</span><input :value="activeMark?.step ?? nextStep" type="number" min="1" max="10000" class="input w-24" @change="changeStep" /></label>
+        <span v-if="tool === 'text' && !textDraft" class="text-muted">{{ t.editor.textHint }}</span>
+        <button v-else-if="activeMark?.kind === 'text' && selected !== null && activeMark.points[0] && !textDraft" class="btn" @click="startText(activeMark.points[0], selected)">{{ t.editor.open }}</button>
+      </template>
+      <label v-else-if="styleTool === 'blur'" class="flex items-center gap-1.5"><span>{{ t.editor.blurRadius }}</span><input :value="shownBlurRadius" type="range" min="1" max="40" class="w-28" @change="changeBlurRadius" /><span class="tabular-nums text-muted">{{ shownBlurRadius }} px</span></label>
+      <label v-else class="flex items-center gap-1.5"><span>{{ t.editor.width }}</span><input v-model.number="width" type="range" min="1" max="20" class="w-20" /><span class="w-5 tabular-nums text-muted">{{ width }}</span></label>
+      <div class="ml-auto flex items-center gap-1" role="group" :aria-label="t.editor.zoom">
+        <button class="btn" type="button" :aria-pressed="zoom === 'fit'" @click="setZoom('fit')">{{ t.editor.fit }}</button>
+        <button class="btn btn-icon" type="button" :aria-label="t.editor.zoomOut" :disabled="scale <= zoomLevels[0]!" @click="stepZoom(-1)"><Minus :size="15" /></button>
+        <button class="btn min-w-14 tabular-nums" type="button" title="100%" @click="setZoom(1)">{{ Math.round(scale * 100) }}%</button>
+        <button class="btn btn-icon" type="button" :aria-label="t.editor.zoomIn" :disabled="scale >= zoomLevels[zoomLevels.length - 1]!" @click="stepZoom(1)"><Plus :size="15" /></button>
+      </div>
     </div>
-    <div ref="viewport" class="min-h-0 overflow-auto bg-black/30" :class="inline ? 'h-[clamp(240px,56vh,720px)] flex-none' : 'flex-1'">
+    <div ref="viewport" class="min-h-0 overflow-auto bg-black/30" :class="inline ? 'h-[clamp(240px,56vh,720px)] flex-none' : 'flex-1'" @wheel="wheelZoom">
       <div v-if="loading" class="grid h-full place-items-center text-muted" role="status">{{ t.common.loading }}</div>
-      <div v-else-if="current" class="grid min-h-full min-w-full w-max place-items-center p-4">
-        <canvas
-          ref="canvas" :style="canvasStyle" tabindex="0" :aria-label="t.editor.canvas"
-          class="block touch-none bg-black shadow-[var(--shadow-pop)] outline-none focus-visible:ring-2 focus-visible:ring-accent"
-          :class="tool === 'select' ? 'cursor-default' : 'cursor-crosshair'"
-          @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointercancel="gesture = null" @lostpointercapture="gesture = null"
-        />
+      <div v-if="!loading && previewPending && (!preview || previewAtFullResolution !== fullResolution)" class="pointer-events-none sticky top-0 left-0 z-20 h-0">
+        <p role="status" class="pt-3 text-center text-muted">{{ fullResolution ? t.editor.fullPreview : t.common.loading }}</p>
+      </div>
+      <div v-if="current" class="grid min-h-full min-w-full w-max place-items-center p-4">
+        <div class="relative">
+          <canvas
+            ref="canvas" :style="canvasStyle" tabindex="0" :aria-label="t.editor.canvas"
+            class="block touch-none bg-black shadow-[var(--shadow-pop)] outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            :class="[tool === 'select' ? 'cursor-default' : 'cursor-crosshair', { invisible: previewAtFullResolution !== fullResolution, '[image-rendering:pixelated]': scale > 1 }]"
+            @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointerleave="resizeHover = null"
+            @pointercancel="gesture = null" @lostpointercapture="gesture = null" @dblclick="editTextAt"
+          />
+          <form v-if="textDraft" :style="draftStyle" class="card absolute z-10 flex flex-col gap-2 p-2 shadow-[var(--shadow-pop)]" @submit.prevent="applyText">
+            <textarea ref="textInput" v-model="textDraft.value" :aria-label="t.editor.text" :placeholder="t.editor.textPlaceholder" maxlength="300" rows="2" class="input resize-y" :style="{ fontSize: `${Math.max(14, Math.min(40, shownFontSize * scale))}px` }" @keydown.ctrl.enter.prevent="applyText" />
+            <div class="flex justify-end gap-2">
+              <button type="button" class="btn" @click="textDraft = null">{{ t.common.cancel }}</button>
+              <button type="submit" class="btn btn-primary" :disabled="!textDraft.value.trim()">{{ t.common.save }}</button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
     <p v-if="error" role="alert" class="max-h-24 overflow-auto border-t border-danger/40 bg-danger/10 p-2 text-danger">{{ error }}</p>
@@ -513,8 +660,8 @@ onBeforeUnmount(() => {
         <button class="btn btn-danger" @click="acceptDiscard">{{ t.editor.discard }}</button>
       </template>
       <template v-else>
-        <button class="btn" :disabled="!current || busy || !!gesture || previewPending || previewState !== current" @click="output(true)"><Copy :size="15" />{{ t.editor.copy }}</button>
-        <button class="btn btn-primary" :disabled="!current || busy || !!gesture || previewPending || previewState !== current" @click="output(false)"><Save :size="15" />{{ t.editor.saveCopy }}</button>
+        <button class="btn" :disabled="!current || busy || !!gesture || !!textDraft || previewPending || !previewReady" @click="output(true)"><Copy :size="15" />{{ t.editor.copy }}</button>
+        <button class="btn btn-primary" :disabled="!current || busy || !!gesture || !!textDraft || previewPending || !previewReady" @click="output(false)"><Save :size="15" />{{ t.editor.saveCopy }}</button>
       </template>
     </footer>
   </component>

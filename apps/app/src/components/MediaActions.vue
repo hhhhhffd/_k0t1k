@@ -17,6 +17,7 @@ const props = withDefaults(defineProps<{
   shared?: boolean
   editing?: boolean
   inline?: boolean
+  inEditor?: boolean
   protectOriginal?: boolean
 }>(), { x: 0, y: 0 })
 const emit = defineEmits<{ close: []; edit: []; changed: [] }>()
@@ -45,11 +46,11 @@ function closeDialog() {
 }
 const items = computed<MenuItem[]>(() => [
   ...(!props.inline && image.value && api.nativeScreenshotEditorAvailable ? [{ label: t.editor.open, icon: Pencil, groupBefore: t.mediaMenu.view, disabled: props.editing, action: () => { emit('edit'); closeMenu() } }] : []),
-  { label: t.gallery.open, icon: ExternalLink, action: () => { void tasks.guard(() => api.openMedia(props.item)); closeMenu() } },
+  { label: t.gallery.open, title: t.gallery.openDefault, icon: ExternalLink, action: () => { void tasks.guard(() => api.openMedia(props.item)); closeMenu() } },
   ...(api.isTauri && navigator.userAgent.includes('Windows') ? [
     { label: t.gallery.openWith, icon: ExternalLink, action: () => { void tasks.guard(() => api.openMediaWith(props.item)); closeMenu() } },
   ] : []),
-  ...(image.value ? [{ label: t.editor.copyOriginal, icon: Copy, separatorBefore: true, groupBefore: t.mediaMenu.clipboard, action: () => {
+  ...(image.value && !props.inEditor ? [{ label: t.editor.copyOriginal, icon: Copy, separatorBefore: true, groupBefore: t.mediaMenu.clipboard, action: () => {
     void tasks.guard(async () => {
       await copyOriginalScreenshot(props.item)
       tasks.toast(t.editor.originalCopied, 'ok')
@@ -57,7 +58,7 @@ const items = computed<MenuItem[]>(() => [
     closeMenu()
   } }] : []),
   ...(api.isTauri && navigator.userAgent.includes('Windows') ? [
-    { label: t.gallery.copyFile, icon: Clipboard, separatorBefore: !image.value, groupBefore: image.value ? undefined : t.mediaMenu.clipboard, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, false)); closeMenu() } },
+    ...(!props.inEditor ? [{ label: t.gallery.copyFile, icon: Clipboard, separatorBefore: !image.value, groupBefore: image.value ? undefined : t.mediaMenu.clipboard, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, false)); closeMenu() } }] : []),
     { label: t.gallery.cutFile, icon: Scissors, disabled: props.protectOriginal, action: () => { void tasks.guard(() => api.copyMediaFile(props.item, true)); closeMenu() } },
   ] : []),
   { label: t.gallery.reveal, icon: FolderOpen, separatorBefore: true, groupBefore: t.mediaMenu.file, action: () => { void tasks.guard(() => api.revealMedia(props.item)); closeMenu() } },
@@ -86,7 +87,7 @@ async function run(action: () => Promise<void>) {
 
 <template>
   <div v-if="inline" class="flex flex-wrap items-center gap-2" role="group" :aria-label="t.mediaMenu.file">
-    <button v-for="action in items" :key="action.label" type="button" class="btn inline-flex items-center gap-2" :class="{ 'text-danger': action.danger }" :disabled="action.disabled" :title="action.disabled && protectOriginal ? t.editor.protectOriginal : action.label" @click="action.action()">
+    <button v-for="action in items" :key="action.label" type="button" class="btn inline-flex items-center gap-2" :class="{ 'text-danger': action.danger }" :disabled="action.disabled" :title="action.disabled && protectOriginal ? t.editor.protectOriginal : (action.title ?? action.label)" @click="action.action()">
       <UiIcon :name="action.iconKey ?? ''" :icon="action.icon" :size="15" />
       {{ action.label }}
     </button>

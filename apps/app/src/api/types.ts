@@ -480,6 +480,8 @@ export interface ScreenshotEditDocument {
     width: number
     text: string
     step: number
+    fontSize?: number
+    blurRadius?: number
   }[]
 }
 

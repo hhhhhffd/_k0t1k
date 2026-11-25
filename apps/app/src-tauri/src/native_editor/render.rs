@@ -1,5 +1,5 @@
-use ab_glyph::FontArc;
-use image::{imageops, Rgba, RgbaImage};
+use ab_glyph::{Font, FontArc, ScaleFont, point};
+use image::{Rgba, RgbaImage, imageops};
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
 pub(super) struct Point {
@@ -32,6 +32,7 @@ pub(super) enum Tool {
 }
 
 #[derive(Clone, Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Mark {
     pub tool: Tool,
     pub points: Vec<Point>,
@@ -39,6 +40,46 @@ pub(super) struct Mark {
     pub width: f32,
     pub text: String,
     pub step: usize,
+    pub font_size: Option<f32>,
+    pub blur_radius: Option<f32>,
+}
+
+fn step_radius(mark: &Mark, size: f32) -> f32 {
+    12.0_f32
+        .max(size * 0.86)
+        .max(size * mark.step.to_string().len() as f32 * 0.36 + 6.0)
+}
+
+// Match imageproc's glyph layout and center the painted pixels, not the font line box.
+fn text_pixel_center(font: &FontArc, size: f32, text: &str) -> (f32, f32) {
+    let font = font.as_scaled(size);
+    let mut advance = 0.0;
+    let mut previous = None;
+    let mut bounds: Option<(f32, f32, f32, f32)> = None;
+    for c in text.chars() {
+        let id = font.glyph_id(c);
+        let glyph = id.with_scale_and_position(size, point(advance, font.ascent()));
+        advance += font.h_advance(id);
+        if let Some(glyph) = font.outline_glyph(glyph) {
+            if let Some(previous) = previous {
+                advance += font.kern(id, previous);
+            }
+            previous = Some(id);
+            let b = glyph.px_bounds();
+            bounds = Some(match bounds {
+                Some((x0, y0, x1, y1)) => (
+                    x0.min(b.min.x),
+                    y0.min(b.min.y),
+                    x1.max(b.max.x),
+                    y1.max(b.max.y),
+                ),
+                None => (b.min.x, b.min.y, b.max.x, b.max.y),
+            });
+        }
+    }
+    bounds.map_or((0.0, 0.0), |(x0, y0, x1, y1)| {
+        ((x0 + x1) / 2.0, (y0 + y1) / 2.0)
+    })
 }
 
 fn distance_to_segment(p: Point, a: Point, b: Point) -> f32 {
@@ -94,12 +135,22 @@ pub(super) fn hit_mark(mark: &Mark, point: Point, tolerance: f32) -> bool {
             (d - 1.0).abs() * rx.min(ry) <= r
         }
         Tool::Text => {
+            let size = mark.font_size.unwrap_or(mark.width.max(12.0));
+            let lines: Vec<_> = mark.text.split('\n').collect();
+            let longest = lines
+                .iter()
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(0);
             point.x >= a.x - r
-                && point.x <= a.x + mark.width.max(12.0) * mark.text.chars().count() as f32
+                && point.x <= a.x + size * longest as f32 + r
                 && point.y >= a.y - r
-                && point.y <= a.y + mark.width.max(12.0) * 1.5
+                && point.y <= a.y + size * (1.0 + (lines.len() - 1) as f32 * 1.25) + r
         }
-        Tool::Step => (point.x - a.x).hypot(point.y - a.y) <= mark.width.max(12.0) + r,
+        Tool::Step => {
+            (point.x - a.x).hypot(point.y - a.y)
+                <= step_radius(mark, mark.font_size.unwrap_or(mark.width.max(12.0))) + r
+        }
         Tool::Blur | Tool::Pixelate | Tool::Redact => {
             point.x >= x0 - r && point.x <= x1 + r && point.y >= y0 - r && point.y <= y1 + r
         }
@@ -262,42 +313,71 @@ pub(super) fn render(
                 );
             }
             Tool::Text | Tool::Step => {
-                let size = width.max(12.0);
+                let size = mark.font_size.unwrap_or(width.max(12.0));
                 if mark.tool == Tool::Step {
+                    let radius = step_radius(mark, size);
                     paint(
                         &mut output,
                         crop,
-                        (a.x - size, a.y - size, a.x + size, a.y + size),
+                        (a.x - radius, a.y - radius, a.x + radius, a.y + radius),
                         mark.color,
-                        |p| (p.x - a.x).hypot(p.y - a.y) <= size,
+                        |p| (p.x - a.x).hypot(p.y - a.y) <= radius,
                     );
                 }
                 if let Some(font) = font {
+                    // Explicit sizes use the same CSS pixel units as the selection box.
+                    let glyph_size = if mark.font_size.is_some() {
+                        font.units_per_em()
+                            .map_or(size, |units| size * font.height_unscaled() / units)
+                    } else {
+                        size
+                    };
                     let text = if mark.tool == Tool::Step {
                         mark.step.to_string()
                     } else {
                         mark.text.clone()
                     };
-                    let (tx, ty, color) = if mark.tool == Tool::Step {
-                        (
-                            a.x - size * 0.35 * text.chars().count() as f32,
-                            a.y - size * 0.7,
-                            [255, 255, 255, 255],
-                        )
+                    let luminance = 299 * u32::from(mark.color[0])
+                        + 587 * u32::from(mark.color[1])
+                        + 114 * u32::from(mark.color[2]);
+                    let contrast = if luminance >= 150_000 {
+                        [0, 0, 0, 255]
                     } else {
-                        (a.x, a.y, mark.color)
+                        [255, 255, 255, 255]
                     };
-                    // Draw on a transparent layer so text alpha is composited over the image.
                     let mut layer = RgbaImage::new(output.width(), output.height());
-                    imageproc::drawing::draw_text_mut(
-                        &mut layer,
-                        Rgba(color),
-                        (tx - crop.x as f32) as i32,
-                        (ty - crop.y as f32) as i32,
-                        size,
-                        font,
-                        &text,
-                    );
+                    for (line_index, line) in text.split('\n').enumerate() {
+                        let (tx, ty, color) = if mark.tool == Tool::Step {
+                            let (cx, cy) = text_pixel_center(font, glyph_size, line);
+                            (a.x - cx, a.y - cy, contrast)
+                        } else {
+                            (a.x, a.y + line_index as f32 * size * 1.25, mark.color)
+                        };
+                        let x = (tx - crop.x as f32) as i32;
+                        let y = (ty - crop.y as f32) as i32;
+                        if mark.tool == Tool::Text {
+                            for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                                imageproc::drawing::draw_text_mut(
+                                    &mut layer,
+                                    Rgba(contrast),
+                                    x.saturating_add(dx),
+                                    y.saturating_add(dy),
+                                    glyph_size,
+                                    font,
+                                    line,
+                                );
+                            }
+                        }
+                        imageproc::drawing::draw_text_mut(
+                            &mut layer,
+                            Rgba(color),
+                            x,
+                            y,
+                            glyph_size,
+                            font,
+                            line,
+                        );
+                    }
                     imageops::overlay(&mut output, &layer, 0, 0);
                 }
             }
@@ -315,7 +395,10 @@ pub(super) fn render(
                     }
                     Tool::Blur => {
                         let part = imageops::crop_imm(&output, x, y, w, h).to_image();
-                        let blurred = imageops::blur(&part, width.clamp(2.0, 32.0));
+                        let blurred = imageops::blur(
+                            &part,
+                            mark.blur_radius.unwrap_or(width.clamp(2.0, 32.0)),
+                        );
                         imageops::replace(&mut output, &blurred, x as i64, y as i64);
                     }
                     Tool::Pixelate => {
@@ -364,6 +447,8 @@ mod tests {
             color: [255; 4],
             width: 1.0,
             text: String::new(),
+            font_size: None,
+            blur_radius: None,
             step: 1,
         };
         let result = render(
@@ -383,6 +468,34 @@ mod tests {
     }
 
     #[test]
+    fn blur_radius_changes_output_and_step_radius_scales() {
+        let mut source = RgbaImage::from_pixel(32, 32, Rgba([0, 0, 0, 255]));
+        source.put_pixel(16, 16, Rgba([255; 4]));
+        let mut mark = Mark {
+            tool: Tool::Blur,
+            points: vec![Point { x: 0.0, y: 0.0 }, Point { x: 32.0, y: 32.0 }],
+            color: [255; 4],
+            width: 4.0,
+            text: String::new(),
+            step: 1,
+            font_size: None,
+            blur_radius: Some(1.0),
+        };
+        let crop = Crop {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 32,
+        };
+        let narrow = render(&source, crop, &[mark.clone()], None);
+        mark.blur_radius = Some(8.0);
+        let wide = render(&source, crop, &[mark.clone()], None);
+        assert!(narrow.get_pixel(16, 16)[0] > wide.get_pixel(16, 16)[0]);
+        mark.step = 10000;
+        assert!((step_radius(&mark, 40.0) - 78.0).abs() < 0.01);
+    }
+
+    #[test]
     fn crop_and_region_are_clipped() {
         let source = RgbaImage::from_pixel(4, 4, Rgba([255; 4]));
         let mark = Mark {
@@ -391,6 +504,8 @@ mod tests {
             color: [0; 4],
             width: 1.0,
             text: String::new(),
+            font_size: None,
+            blur_radius: None,
             step: 0,
         };
         let result = render(

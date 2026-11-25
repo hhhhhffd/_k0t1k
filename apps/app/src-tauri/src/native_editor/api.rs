@@ -3,10 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use base64::{engine::general_purpose::STANDARD, Engine};
-use image::{imageops::FilterType, ImageFormat, RgbaImage};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use image::{ImageFormat, RgbaImage, imageops::FilterType};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tauri::State;
 
 use super::{
@@ -51,6 +51,12 @@ impl EditDocument {
                 || mark.text.len() > 4096
                 || !mark.width.is_finite()
                 || !(1.0..=64.0).contains(&mark.width)
+                || mark
+                    .font_size
+                    .is_some_and(|size| !size.is_finite() || !(8.0..=256.0).contains(&size))
+                || mark
+                    .blur_radius
+                    .is_some_and(|radius| !radius.is_finite() || !(1.0..=40.0).contains(&radius))
                 || mark.step > 10000
                 || mark.points.iter().any(|p| {
                     !p.x.is_finite()
@@ -85,9 +91,13 @@ fn edited(image: &RgbaImage, edit: &EditDocument) -> Result<RgbaImage, String> {
     Ok(render::render(image, edit.crop, &edit.marks, font.as_ref()))
 }
 
-fn preview(image: &RgbaImage, edit: &EditDocument) -> Result<Vec<u8>, String> {
+fn preview(
+    image: &RgbaImage,
+    edit: &EditDocument,
+    full_resolution: bool,
+) -> Result<Vec<u8>, String> {
     let image = edited(image, edit)?;
-    let image = if image.width().max(image.height()) > 1600 {
+    let image = if !full_resolution && image.width().max(image.height()) > 1600 {
         image::imageops::resize(
             &image,
             ((u64::from(image.width()) * 1600 / u64::from(image.width().max(image.height())))
@@ -147,9 +157,11 @@ pub async fn preview_screenshot_edit(
     instance_id: Option<String>,
     file_name: String,
     edit: EditDocument,
+    full_resolution: Option<bool>,
 ) -> CommandResult<tauri::ipc::Response> {
     let path = resolve(&state, source, instance_id, file_name).await?;
-    let bytes = work(move || preview(&load_image(&path)?, &edit)).await?;
+    let bytes =
+        work(move || preview(&load_image(&path)?, &edit, full_resolution.unwrap_or(false))).await?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -195,16 +207,18 @@ pub async fn copy_screenshot_edit(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Request {
     op: String,
     edit: Option<EditDocument>,
+    full_resolution: Option<bool>,
 }
 
 fn response(path: &Path, image: &RgbaImage, request: Request) -> Result<Value, String> {
     match request.op.as_str() {
         "info" => Ok(json!({"ok": true, "width": image.width(), "height": image.height()})),
         "preview" => Ok(
-            json!({"ok": true, "pngBase64": STANDARD.encode(preview(image, &request.edit.ok_or("Missing edit")?)?)}),
+            json!({"ok": true, "pngBase64": STANDARD.encode(preview(image, &request.edit.ok_or("Missing edit")?, request.full_resolution.unwrap_or(false))?)}),
         ),
         "save" => Ok(
             json!({"ok": true, "fileName": save(path, image, &request.edit.ok_or("Missing edit")?)?}),
@@ -267,6 +281,58 @@ mod tests {
             assert!(doc.validate(&image).is_err());
         }
     }
+    #[test]
+    fn validates_optional_sizes_and_legacy_documents() {
+        let image = RgbaImage::new(10, 10);
+        let base = json!({"crop":{"x":0,"y":0,"width":10,"height":10}, "marks":[{
+            "tool":"text", "points":[{"x":1,"y":1}], "color":[0,0,0,255],
+            "width":1, "text":"test", "step":0
+        }]});
+        let validate = |doc: Value| {
+            serde_json::from_value::<EditDocument>(doc)
+                .unwrap()
+                .validate(&image)
+        };
+        assert!(validate(base.clone()).is_ok());
+        for (field, value, valid) in [
+            ("fontSize", 8.0, true),
+            ("fontSize", 256.0, true),
+            ("fontSize", 7.0, false),
+            ("fontSize", 257.0, false),
+            ("blurRadius", 1.0, true),
+            ("blurRadius", 40.0, true),
+            ("blurRadius", 0.0, false),
+            ("blurRadius", 41.0, false),
+        ] {
+            let mut doc = base.clone();
+            doc["marks"][0][field] = json!(value);
+            assert_eq!(validate(doc).is_ok(), valid, "{field}: {value}");
+        }
+        let mut doc: EditDocument = serde_json::from_value(base).unwrap();
+        doc.marks[0].font_size = Some(f32::NAN);
+        assert!(doc.validate(&image).is_err());
+        doc.marks[0].font_size = None;
+        doc.marks[0].blur_radius = Some(f32::INFINITY);
+        assert!(doc.validate(&image).is_err());
+    }
+
+    #[test]
+    fn preview_resolution_is_optional_and_preserves_crop_pixels() {
+        let image = RgbaImage::from_pixel(2000, 4, image::Rgba([1, 2, 3, 255]));
+        let edit: EditDocument = serde_json::from_value(json!({
+            "crop":{"x":0,"y":0,"width":2000,"height":4}, "marks":[]
+        }))
+        .unwrap();
+        let small = image::load_from_memory(&preview(&image, &edit, false).unwrap()).unwrap();
+        let full = image::load_from_memory(&preview(&image, &edit, true).unwrap()).unwrap();
+        assert_eq!((small.width(), small.height()), (1600, 3));
+        assert_eq!((full.width(), full.height()), (2000, 4));
+        assert_eq!(full.to_rgba8(), image);
+        let request: Request =
+            serde_json::from_value(json!({"op":"preview","fullResolution":true})).unwrap();
+        assert_eq!(request.full_resolution, Some(true));
+    }
+
     #[test]
     fn stdio_writes_one_json_per_request() {
         let image = RgbaImage::new(2, 3);

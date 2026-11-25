@@ -3,6 +3,7 @@ import type { Component } from 'vue'
 
 export interface MenuItem {
   label: string
+  title?: string
   /** Faint text after the label, such as the state of the thing the item acts on. */
   hint?: string
   icon?: Component
@@ -61,6 +62,7 @@ function pick(item: MenuItem) {
             class="flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px] whitespace-nowrap hover:bg-hover disabled:pointer-events-none disabled:opacity-40"
             :class="item.danger ? 'text-danger' : 'text-fg'"
             :disabled="item.disabled"
+            :title="item.title"
             @click="pick(item)"
           >
             <UiIcon v-if="item.icon" :name="item.iconKey ?? ''" :icon="item.icon" :size="15" :class="item.danger ? '' : 'text-icon'" />

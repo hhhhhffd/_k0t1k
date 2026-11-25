@@ -305,6 +305,8 @@ impl Editor {
                     color: self.color.to_array(),
                     width: self.width,
                     text: self.text.clone(),
+                    font_size: None,
+                    blur_radius: None,
                     step,
                 });
             }

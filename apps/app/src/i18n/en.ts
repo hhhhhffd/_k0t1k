@@ -2,13 +2,14 @@
 // No i18n library on purpose; see `index.ts` for how `t` is switched.
 export const en = {
   mediaMenu: { view: 'View and edit', clipboard: 'Clipboard', file: 'File' },
-  gallery: { openWith: 'Open with…', copyFile: 'Copy file', cutFile: 'Cut file', reveal: 'Show in folder', rename: 'Rename', renameInvalid: 'Enter a plain file name with a valid extension.', deleteConfirm: 'Delete this file?', sharedDelete: 'This file is shared and will be removed for all instances.', title: 'Gallery', allTypes: 'All media', images: 'Screenshots', videos: 'Videos', allInstances: 'All instances', shared: 'Shared', openScreenshots: 'Shared screenshots folder', openVideos: 'Shared videos folder', empty: 'No media found. Screenshots and existing videos will appear here.', error: 'Could not load the gallery.', retry: 'Try again', open: 'Open externally', playbackSpeed: 'Playback speed', buffering: 'Buffering…', videoError: 'This video cannot be played here. Open it in an external player.' },
+  gallery: { openWith: 'Open with…', copyFile: 'Copy file', cutFile: 'Cut file', reveal: 'Show in folder', rename: 'Rename', renameInvalid: 'Enter a plain file name with a valid extension.', deleteConfirm: 'Delete this file?', sharedDelete: 'This file is shared and will be removed for all instances.', title: 'Gallery', allTypes: 'All media', images: 'Screenshots', videos: 'Videos', allInstances: 'All instances', shared: 'Shared', openScreenshots: 'Shared screenshots folder', openVideos: 'Shared videos folder', empty: 'No media found. Screenshots and existing videos will appear here.', error: 'Could not load the gallery.', retry: 'Try again', open: 'Open externally', openDefault: 'Open in the default app', playbackSpeed: 'Playback speed', buffering: 'Buffering…', videoError: 'This video cannot be played here. Open it in an external player.' },
   editor: {
     open: 'Edit', copyOriginal: 'Copy original', originalCopied: 'Original image copied',
     title: 'Screenshot editor', toolbar: 'Annotation tools', canvas: 'Screenshot canvas',
     tools: { select: 'Select and move', crop: 'Crop', pen: 'Draw', line: 'Line', arrow: 'Arrow', rectangle: 'Rectangle', ellipse: 'Ellipse', highlight: 'Highlight', text: 'Text', step: 'Numbered step', blur: 'Blur', pixelate: 'Pixelate', redact: 'Black out' },
-    color: 'Color', width: 'Thickness', text: 'Text', textHint: 'Type, then click the image',
-    zoom: 'Change zoom', fit: 'Fit', undo: 'Undo', redo: 'Redo', deleteMark: 'Delete annotation',
+    color: 'Color', width: 'Thickness', text: 'Text', textHint: 'Click the image to place text', textPlaceholder: 'Enter text',
+    fontSize: 'Text size', stepSize: 'Number size', stepNumber: 'Number', blurRadius: 'Blur strength',
+    zoom: 'Change zoom', zoomIn: 'Zoom in', zoomOut: 'Zoom out', fullPreview: 'Loading original resolution…', fit: 'Fit', undo: 'Undo', redo: 'Redo', deleteMark: 'Delete annotation',
     copy: 'Copy image', saveCopy: 'Save PNG copy', copied: 'Image copied', saved: (name: string) => `Saved ${name}`,
     unsaved: 'There are changes that have not been saved or copied.', discard: 'Discard changes',
     protectOriginal: 'Save or undo your edits before changing the original file.',
