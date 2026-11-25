@@ -1,3 +1,6 @@
+#[path = "annotations.rs"]
+mod annotations;
+
 use std::{
     io::{self, BufRead, Cursor, Read, Write},
     path::{Path, PathBuf},
@@ -32,11 +35,15 @@ pub struct EditDocument {
 
 impl EditDocument {
     fn validate(&self, image: &RgbaImage) -> Result<(), String> {
+        self.validate_dimensions(image.width(), image.height())
+    }
+
+    fn validate_dimensions(&self, width: u32, height: u32) -> Result<(), String> {
         let c = self.crop;
         if c.width == 0
             || c.height == 0
-            || c.x.checked_add(c.width).is_none_or(|x| x > image.width())
-            || c.y.checked_add(c.height).is_none_or(|y| y > image.height())
+            || c.x.checked_add(c.width).is_none_or(|x| x > width)
+            || c.y.checked_add(c.height).is_none_or(|y| y > height)
         {
             return Err("Invalid crop".into());
         }
@@ -63,8 +70,8 @@ impl EditDocument {
                         || !p.y.is_finite()
                         || p.x < 0.0
                         || p.y < 0.0
-                        || p.x > image.width() as f32
-                        || p.y > image.height() as f32
+                        || p.x > width as f32
+                        || p.y > height as f32
                 })
             {
                 return Err("Invalid mark".into());
@@ -148,6 +155,35 @@ async fn work<T: Send + 'static>(
         .await
         .map_err(AppError::from)?
         .map_err(AppError::new)
+}
+
+#[tauri::command]
+pub async fn load_screenshot_annotations(
+    state: State<'_, AppState>,
+    source: MediaSource,
+    instance_id: Option<String>,
+    file_name: String,
+) -> CommandResult<Option<Value>> {
+    let path = resolve(&state, source, instance_id, file_name).await?;
+    let root = state.location.root.clone();
+    work(move || {
+        annotations::load(&root, &path)
+            .map(|stored| stored.map(|s| json!({"edit": s.edit, "editedAt": s.edited_at})))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_screenshot_annotations(
+    state: State<'_, AppState>,
+    source: MediaSource,
+    instance_id: Option<String>,
+    file_name: String,
+    edit: Value,
+) -> CommandResult<u64> {
+    let path = resolve(&state, source, instance_id, file_name).await?;
+    let root = state.location.root.clone();
+    work(move || annotations::save(&root, &path, edit)).await
 }
 
 #[tauri::command]

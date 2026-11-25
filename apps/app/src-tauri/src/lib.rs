@@ -204,6 +204,10 @@ pub fn run() {
             #[cfg(windows)]
             native_editor::api::preview_screenshot_edit,
             #[cfg(windows)]
+            native_editor::api::load_screenshot_annotations,
+            #[cfg(windows)]
+            native_editor::api::save_screenshot_annotations,
+            #[cfg(windows)]
             native_editor::api::save_screenshot_edit,
             #[cfg(windows)]
             native_editor::api::copy_screenshot_edit,
