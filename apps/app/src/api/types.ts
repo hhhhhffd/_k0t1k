@@ -483,6 +483,15 @@ export interface MediaItem {
   kind: 'image' | 'video'
 }
 
+export interface ScreenshotTextStyle {
+  family?: string
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  align?: 'left' | 'center' | 'right'
+  background?: [number, number, number, number]
+}
+
 /** Screenshot edit coordinates use pixels of the original, not its scaled preview. */
 export interface ScreenshotEditDocument {
   crop: { x: number; y: number; width: number; height: number }
@@ -495,6 +504,7 @@ export interface ScreenshotEditDocument {
     step: number
     fontSize?: number
     blurRadius?: number
+    textStyle?: ScreenshotTextStyle
   }[]
 }
 

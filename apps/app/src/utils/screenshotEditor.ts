@@ -1,8 +1,17 @@
+import type { ScreenshotTextStyle } from '../api/types'
+
 export type Point = { x: number; y: number }
 export type Bounds = { x: number; y: number; width: number; height: number }
 export type DrawTool = 'pen' | 'line' | 'arrow' | 'rectangle' | 'ellipse' | 'highlight' | 'text' | 'step' | 'blur' | 'pixelate' | 'redact'
-export type Mark = { kind: DrawTool; points: Point[]; color: string; width: number; text?: string; step?: number; fontSize?: number; blurRadius?: number }
+export type Mark = { kind: DrawTool; points: Point[]; color: string; width: number; text?: string; step?: number; fontSize?: number; blurRadius?: number; textStyle?: ScreenshotTextStyle }
+export type TextDraft = { point: Point; value: string; index: number | null; color: string; fontSize: number; textStyle: ScreenshotTextStyle }
 export type ResizeHandle = 'nw' | 'ne' | 'sw' | 'se'
+
+export const rgbHex = (color: readonly number[]) => `#${color.slice(0, 3).map(value => value.toString(16).padStart(2, '0')).join('')}`
+export const hexRgba = (color: string): [number, number, number, number] => [parseInt(color.slice(1, 3), 16), parseInt(color.slice(3, 5), 16), parseInt(color.slice(5, 7), 16), 255]
+export const cssRgba = ([r, g, b, a]: readonly number[]) => `rgba(${r},${g},${b},${(a ?? 255) / 255})`
+export const editorFontFamily = (family?: string) => family ? `${JSON.stringify(family)}, Arial, sans-serif` : 'Arial, sans-serif'
+export const editorFont = (size: number, style?: ScreenshotTextStyle) => `${style?.italic ? 'italic ' : ''}${style?.bold ? 'bold ' : ''}${size}px ${editorFontFamily(style?.family)}`
 
 export function boundsBetween(a: Point, b: Point): Bounds {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) }
@@ -10,13 +19,14 @@ export function boundsBetween(a: Point, b: Point): Bounds {
 
 let measureContext: CanvasRenderingContext2D | null | undefined
 
-function textWidth(text: string, size: number): number {
+function textWidth(text: string, size: number, style?: ScreenshotTextStyle): number {
   if (measureContext === undefined && typeof document !== 'undefined') {
     measureContext = document.createElement('canvas').getContext('2d')
   }
-  if (!measureContext) return Array.from(text).length * size * 0.6
-  measureContext.font = `${size}px Arial`
-  return measureContext.measureText(text).width
+  if (!measureContext) return Array.from(text).length * size * (style?.bold ? 0.65 : 0.6)
+  measureContext.font = editorFont(size, style)
+  const metrics = measureContext.measureText(text)
+  return Math.max(metrics.width, metrics.actualBoundingBoxRight)
 }
 
 function fontSize(mark: Mark): number {
@@ -33,7 +43,7 @@ export function markBounds(mark: Mark): Bounds {
   if (mark.kind === 'text') {
     const size = fontSize(mark)
     const lines = (mark.text || '').split('\n')
-    return { x: first.x, y: first.y, width: Math.max(1, ...lines.map(line => textWidth(line, size))), height: lines.length * size * 1.25 }
+    return { x: first.x, y: first.y, width: Math.max(1, ...lines.map(line => textWidth(line, size, mark.textStyle))), height: size * (1 + (lines.length - 1) * 1.25) }
   }
   if (mark.kind === 'step') {
     const radius = stepRadius(mark, fontSize(mark))

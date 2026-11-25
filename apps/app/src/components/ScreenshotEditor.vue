@@ -1,16 +1,17 @@
 <script setup lang="ts">
-import { ArrowUpRight, Circle, Copy, Crop, Droplet, EyeOff, Grid3X3, Hash, Highlighter, Minus, MoreHorizontal, MousePointer2, Pencil, Plus, Redo2, Save, Square, Trash2, Type, Undo2, X } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { ArrowUpRight, Circle, Copy, Crop, Droplet, EyeOff, Grid3X3, Hash, Highlighter, Minus, MoreHorizontal, MousePointer2, Pencil, Redo2, RotateCcw, Save, Square, Trash2, Type, Undo2, X } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import * as api from '../api/commands'
-import type { MediaSource, ScreenshotEditDocument } from '../api/types'
+import type { MediaSource, ScreenshotEditDocument, ScreenshotTextStyle } from '../api/types'
 import { annotationsFor } from '../utils/screenshotAnnotations'
 import { t } from '../i18n'
 import { useTasksStore } from '../stores/tasks'
 import { errorMessage } from '../utils/format'
 import { loadScreenshotImage } from '../utils/screenshotImage'
-import { boundsBetween, hitMark, hitResizeHandle, markBounds, resizeMark, selectionHandles, translateMark, type Bounds, type DrawTool, type Mark, type Point, type ResizeHandle } from '../utils/screenshotEditor'
+import { boundsBetween, cssRgba, editorFont, hexRgba, hitMark, hitResizeHandle, markBounds, resizeMark, rgbHex, selectionHandles, translateMark, type Bounds, type DrawTool, type Mark, type Point, type ResizeHandle, type TextDraft } from '../utils/screenshotEditor'
 import MediaActions from './MediaActions.vue'
 import ModalDialog from './ModalDialog.vue'
+import ScreenshotTextDialog from './ScreenshotTextDialog.vue'
 
 type EditItem = { source: MediaSource; instanceId: string | null; fileName: string; path: string }
 type Tool = 'select' | 'crop' | DrawTool
@@ -19,7 +20,6 @@ type Gesture = { pointer: number; start: Point; end: Point } & (
   { mode: 'draw'; mark: Mark } | { mode: 'move'; index: number; original: Mark } |
   { mode: 'resize'; index: number; original: Mark; corner: ResizeHandle } | { mode: 'crop' }
 )
-type TextDraft = { point: Point; value: string; index: number | null }
 
 const props = defineProps<{ item: EditItem; inline?: boolean; shared?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [fileName: string]; changed: [] }>()
@@ -51,20 +51,26 @@ const fontSize = ref(96)
 const blurRadius = ref(10)
 const manualStep = ref<number | null>(null)
 const textDraft = ref<TextDraft | null>(null)
+const textDefaults = ref<ScreenshotTextStyle>({ family: 'Arial', align: 'left' })
+const textSize = ref(96)
 const resizeHover = ref<ResizeHandle | null>(null)
-const zoomLevels = [0.25, 0.5, 0.75, 1, 1.5, 2, 3]
+const MAX_ZOOM = 3
 const zoom = ref<number | 'fit'>('fit')
 const viewport = ref<HTMLElement | null>(null)
 const spaceHeld = ref(false)
 const pan = ref<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null)
 const zoomHelp = ref(false)
+const zoomHelpId = useId()
+const helpToggle = ref<HTMLButtonElement | null>(null)
+let zoomFrame = 0
+let zoomGoal = 1
+let zoomAnchor: Point | undefined
 let pannedWithSpace = false
 const available = ref({ width: 1, height: 1 })
 const canvas = ref<HTMLCanvasElement | null>(null)
 const error = ref('')
 const loading = ref(true)
 const busy = ref(false)
-const textInput = ref<HTMLTextAreaElement | null>(null)
 let observer: ResizeObserver | undefined
 let keepActive: ReturnType<typeof setInterval> | undefined
 let repaint = 0
@@ -75,6 +81,8 @@ const preview = shallowRef<ImageBitmap | null>(null)
 const previewState = shallowRef<Snapshot | null>(null)
 const previewPending = ref(false)
 const previewAtFullResolution = ref(false)
+const dragBase = shallowRef<{ image: ImageBitmap; state: Snapshot; index: number } | null>(null)
+let dragBaseRevision = 0
 const focusBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null
 
 const activeMark = computed(() => selected.value === null ? null : current.value?.marks[selected.value] ?? null)
@@ -82,31 +90,25 @@ const styleTool = computed(() => tool.value === 'select' ? activeMark.value?.kin
 const shownFontSize = computed(() => activeMark.value?.fontSize ?? (activeMark.value ? Math.max(12, activeMark.value.width) : fontSize.value))
 const shownBlurRadius = computed(() => activeMark.value?.blurRadius ?? (activeMark.value ? Math.max(1, activeMark.value.width / 2) : blurRadius.value))
 const nextStep = computed(() => manualStep.value ?? Math.min(10000, (current.value?.marks ?? []).reduce((max, mark) => Math.max(max, mark.step ?? 0), 0) + 1))
-const scale = computed(() => {
-  if (zoom.value !== 'fit') return zoom.value
+const fitScale = computed(() => {
   const crop = current.value?.crop
   return crop ? Math.min(1, available.value.width / crop.width, available.value.height / crop.height) : 1
 })
-const fullResolution = computed(() => {
-  const crop = current.value?.crop
-  return scale.value >= 1 || (!!crop && Math.max(crop.width, crop.height) * scale.value > 1600)
-})
-const previewReady = computed(() => !!preview.value && previewState.value === current.value && previewAtFullResolution.value === fullResolution.value)
+const minZoom = computed(() => Math.min(0.1, fitScale.value))
+const scale = computed(() => zoom.value === 'fit' ? fitScale.value : zoom.value)
+const zoomPercent = computed(() => `${Math.round(scale.value * 100)}%`)
+const zoomRange = computed(() => 1000 * Math.log(scale.value / minZoom.value) / Math.log(MAX_ZOOM / minZoom.value))
+const fullResolution = ref(false)
+const previewReady = computed(() => !!preview.value && previewState.value === current.value)
+watch([current, scale], ([state, ratio]) => {
+  if (state && (ratio >= 1 || Math.max(state.crop.width, state.crop.height) * ratio > 1600)) fullResolution.value = true
+}, { flush: 'sync' })
 const resizeCursor = computed(() => gesture.value?.mode === 'resize' ? gesture.value.corner : resizeHover.value)
 const canvasStyle = computed(() => ({
   width: `${Math.max(1, (current.value?.crop.width ?? 1) * scale.value)}px`,
   height: `${Math.max(1, (current.value?.crop.height ?? 1) * scale.value)}px`,
   cursor: resizeCursor.value ? `${resizeCursor.value}-resize` : undefined,
 }))
-const draftStyle = computed(() => {
-  const draft = textDraft.value, crop = current.value?.crop
-  if (!draft || !crop) return {}
-  const width = Math.min(300, Math.max(140, available.value.width))
-  const left = Math.max(0, Math.min(crop.width * scale.value - width, (draft.point.x - crop.x) * scale.value))
-  const top = Math.max(0, Math.min(crop.height * scale.value - 120, (draft.point.y - crop.y) * scale.value))
-  return { left: `${left}px`, top: `${top}px`, width: `${width}px` }
-})
-
 watch([textDraft, saving, saveError], ([draft, writing, failed]) => {
   clearInterval(keepActive)
   if (draft || writing || failed) {
@@ -136,9 +138,8 @@ async function load() {
 function snapshotFromNative(edit: ScreenshotEditDocument): Snapshot {
   return { crop: edit.crop, marks: edit.marks.map(mark => ({
     kind: mark.tool, points: mark.points,
-    color: `#${mark.color.slice(0, 3).map(value => value.toString(16).padStart(2, '0')).join('')}`,
-    width: mark.width, text: mark.text, step: mark.step,
-    fontSize: mark.fontSize, blurRadius: mark.blurRadius,
+    color: rgbHex(mark.color), width: mark.width, text: mark.text, step: mark.step,
+    fontSize: mark.fontSize, blurRadius: mark.blurRadius, textStyle: mark.textStyle,
   })) }
 }
 
@@ -147,9 +148,8 @@ function nativeEdit(state: Snapshot): ScreenshotEditDocument {
     crop: state.crop,
     marks: state.marks.map(mark => ({
       tool: mark.kind, points: mark.points,
-      color: [1, 3, 5].map(offset => parseInt(mark.color.slice(offset, offset + 2), 16)).concat(255) as [number, number, number, number],
-      width: mark.width, text: mark.text ?? '', step: mark.step ?? 0,
-      fontSize: mark.fontSize, blurRadius: mark.blurRadius,
+      color: hexRgba(mark.color), width: mark.width, text: mark.text ?? '', step: mark.step ?? 0,
+      fontSize: mark.fontSize, blurRadius: mark.blurRadius, textStyle: mark.textStyle,
     })),
   }
 }
@@ -188,6 +188,24 @@ async function updatePreview() {
 watch([current, fullResolution], ([state]) => { if (state) void updatePreview() }, { flush: 'sync' })
 watch(current, state => { if (initialized && state) annotations.save(nativeEdit(state)) }, { flush: 'sync' })
 
+watch([current, selected, fullResolution], async ([state, index, full]) => {
+  const revision = ++dragBaseRevision
+  dragBase.value?.image.close()
+  dragBase.value = null
+  if (!state || index === null || !state.marks[index]) return
+  try {
+    const edit = nativeEdit({ ...state, marks: state.marks.filter((_, i) => i !== index) })
+    const bytes = await api.previewScreenshotEdit(props.item, edit, full)
+    if (disposed || revision !== dragBaseRevision) return
+    const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
+    if (disposed || revision !== dragBaseRevision) { image.close(); return }
+    dragBase.value = { image, state, index }
+  } catch (error) {
+    // The committed preview still works; keep the existing mark selected until the drag is applied.
+    if (!disposed && revision === dragBaseRevision) console.warn('cannot prepare screenshot drag preview', error)
+  }
+})
+
 function transformMark(drag: Extract<Gesture, { original: Mark }>): Mark {
   const image = original.value, mark = drag.original
   if (!image) return mark
@@ -213,7 +231,42 @@ function paintDraft(ctx: CanvasRenderingContext2D, mark: Mark, crop: Bounds) {
   ctx.lineWidth = Math.max(1, mark.width)
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
-  if (mark.kind === 'rectangle' || mark.kind === 'blur' || mark.kind === 'pixelate') {
+  if (mark.kind === 'text' || mark.kind === 'step') {
+    const size = mark.fontSize ?? Math.max(12, mark.width)
+    const bounds = markBounds(mark)
+    const [r, g, b] = hexRgba(mark.color)
+    const contrast = r * 299 + g * 587 + b * 114 >= 150_000 ? '#000' : '#fff'
+    ctx.font = editorFont(size, mark.textStyle)
+    if (mark.kind === 'step') {
+      ctx.fillStyle = mark.color
+      ctx.beginPath()
+      ctx.arc(first.x - crop.x, first.y - crop.y, bounds.width / 2, 0, 2 * Math.PI)
+      ctx.fill()
+      ctx.fillStyle = contrast
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(String(mark.step ?? 1), first.x - crop.x, first.y - crop.y)
+    } else {
+      const style = mark.textStyle
+      if (style?.background) {
+        ctx.fillStyle = cssRgba(style.background)
+        ctx.fillRect(x, y, bounds.width, bounds.height)
+      }
+      ctx.textBaseline = 'top'
+      ctx.strokeStyle = contrast
+      ctx.fillStyle = mark.color
+      ctx.lineWidth = 2
+      for (const [index, line] of (mark.text ?? '').split('\n').entries()) {
+        const advance = ctx.measureText(line).width
+        const gap = Math.max(0, bounds.width - advance)
+        const left = x + (style?.align === 'center' ? gap / 2 : style?.align === 'right' ? gap : 0)
+        const top = y + index * size * 1.25
+        ctx.strokeText(line, left, top)
+        ctx.fillText(line, left, top)
+        if (style?.underline) ctx.fillRect(left, top + size * 0.9, advance, Math.max(1, size / 16))
+      }
+    }
+  } else if (mark.kind === 'rectangle' || mark.kind === 'blur' || mark.kind === 'pixelate') {
     if (mark.kind !== 'rectangle') ctx.setLineDash([6, 4])
     ctx.strokeRect(x, y, box.width, box.height)
   } else if (mark.kind === 'ellipse') {
@@ -246,7 +299,11 @@ function queuePaint() {
   repaint = requestAnimationFrame(() => {
     repaint = 0
     const state = current.value
-    const image = preview.value
+    const drag = gesture.value
+    const base = dragBase.value
+    const moving = (drag?.mode === 'move' || drag?.mode === 'resize') && base && base.state === state && base.index === drag.index &&
+      (drag.end.x !== drag.start.x || drag.end.y !== drag.start.y)
+    const image = moving ? base.image : preview.value
     const target = canvas.value
     if (!state || !image || !target || !previewReady.value) return
     if (target.width !== image.width) target.width = image.width
@@ -257,11 +314,9 @@ function queuePaint() {
     ctx.clearRect(0, 0, target.width, target.height)
     ctx.drawImage(image, 0, 0)
     ctx.scale(image.width / state.crop.width, image.height / state.crop.height)
-    const drag = gesture.value
     if (drag?.mode === 'draw') paintDraft(ctx, drag.mark, state.crop)
-    const mark = drag?.mode === 'move' || drag?.mode === 'resize'
-      ? transformMark(drag)
-      : tool.value === 'select' ? activeMark.value : null
+    const mark = moving ? transformMark(drag) : tool.value === 'select' ? activeMark.value : null
+    if (moving && mark) paintDraft(ctx, mark, state.crop)
     const bounds = drag?.mode === 'crop' ? boundsBetween(drag.start, drag.end) : mark ? markBounds(mark) : null
     if (!bounds) return
     ctx.save()
@@ -286,7 +341,7 @@ function queuePaint() {
     ctx.restore()
   })
 }
-watch([preview, current, canvas, tool, gesture, selected, scale], queuePaint, { flush: 'post' })
+watch([preview, dragBase, current, canvas, tool, gesture, selected, scale], queuePaint, { flush: 'post' })
 
 function commit(next: Snapshot): boolean {
   if (!current.value) return false
@@ -339,16 +394,44 @@ function setZoom(value: number | 'fit', anchor?: Point) {
     view.scrollTop += next.top + y * next.height - centre.y
   })
 }
-function stepZoom(direction: number, anchor?: Point) {
-  if (gesture.value) return
-  const levels = direction > 0 ? zoomLevels : [...zoomLevels].reverse()
-  const next = levels.find(level => direction > 0 ? level > scale.value + 0.01 : level < scale.value - 0.01)
-  if (next !== undefined) setZoom(next, anchor)
+function stopWheelZoom() {
+  cancelAnimationFrame(zoomFrame)
+  zoomFrame = 0
+}
+function resetView() {
+  stopWheelZoom()
+  zoom.value = 'fit'
+  void nextTick(() => viewport.value?.scrollTo({ left: 0, top: 0 }))
+}
+function changeZoom(event: Event) {
+  stopWheelZoom()
+  const position = (event.currentTarget as HTMLInputElement).valueAsNumber
+  setZoom(minZoom.value * (MAX_ZOOM / minZoom.value) ** (position / 1000))
 }
 function wheelZoom(event: WheelEvent) {
   if (!event.ctrlKey && !event.metaKey) return
   event.preventDefault()
-  stepZoom(event.deltaY < 0 ? 1 : -1, { x: event.clientX, y: event.clientY })
+  if (!current.value || gesture.value || pan.value || textDraft.value || !event.deltaY) return
+  const unit = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? viewport.value?.clientHeight ?? 400 : 1
+  const previousGoal = zoomFrame ? zoomGoal : scale.value
+  zoomGoal = Math.min(MAX_ZOOM, Math.max(minZoom.value, previousGoal * Math.exp(-event.deltaY * unit * 0.0016)))
+  zoomAnchor = { x: event.clientX, y: event.clientY }
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { setZoom(zoomGoal, zoomAnchor); return }
+  if (zoomFrame) return
+  let last = performance.now()
+  function frame(now: number) {
+    const distance = Math.log(zoomGoal / scale.value)
+    if (Math.abs(distance) < 0.003) {
+      setZoom(zoomGoal, zoomAnchor)
+      zoomFrame = 0
+      return
+    }
+    const fraction = 1 - Math.exp(-Math.max(1, now - last) / 40)
+    last = now
+    setZoom(scale.value * Math.exp(distance * fraction), zoomAnchor)
+    zoomFrame = requestAnimationFrame(frame)
+  }
+  zoomFrame = requestAnimationFrame(frame)
 }
 
 function startPan(event: PointerEvent) {
@@ -356,6 +439,7 @@ function startPan(event: PointerEvent) {
   if (!spaceHeld.value || !view || event.button !== 0 || !event.isPrimary || gesture.value || textDraft.value) return
   event.preventDefault()
   event.stopPropagation()
+  stopWheelZoom()
   pannedWithSpace = true
   pan.value = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: view.scrollLeft, top: view.scrollTop }
   view.setPointerCapture(event.pointerId)
@@ -393,21 +477,29 @@ function pointAt(event: MouseEvent): Point | null {
 }
 function startText(point: Point, index: number | null = null) {
   const mark = index === null ? null : current.value?.marks[index]
-  textDraft.value = { point, index, value: mark?.text ?? '' }
-  void nextTick(() => { textInput.value?.focus(); if (mark) textInput.value?.select() })
+  textDraft.value = {
+    point, index, value: mark?.text ?? '', color: mark?.color ?? color.value,
+    fontSize: mark ? mark.fontSize ?? Math.max(12, mark.width) : textSize.value,
+    textStyle: { ...(mark ? mark.textStyle : textDefaults.value) },
+  }
+}
+function closeText() {
+  textDraft.value = null
+  canvas.value?.focus({ preventScroll: true })
 }
 function applyText() {
   const draft = textDraft.value, state = current.value
   if (!draft || !state) return
-  const text = draft.value.trim()
-  if (text) {
+  if (draft.value.trim()) {
+    const patch = { text: draft.value, color: draft.color, fontSize: draft.fontSize, textStyle: { ...draft.textStyle } }
     const marks = draft.index === null
-      ? [...state.marks, { kind: 'text' as const, points: [draft.point], color: color.value, width: width.value, fontSize: fontSize.value, text }]
-      : state.marks.map((mark, index) => index === draft.index ? { ...mark, text } : mark)
+      ? [...state.marks, { kind: 'text' as const, points: [draft.point], width: width.value, ...patch }]
+      : state.marks.map((mark, index) => index === draft.index ? { ...mark, ...patch } : mark)
     if (!commit({ ...state, marks })) return
+    textSize.value = draft.fontSize
+    textDefaults.value = patch.textStyle
   }
-  textDraft.value = null
-  canvas.value?.focus({ preventScroll: true })
+  closeText()
 }
 function editTextAt(event: MouseEvent) {
   if (tool.value !== 'select' || !current.value || busy.value || textDraft.value) return
@@ -424,7 +516,8 @@ function editTextAt(event: MouseEvent) {
 }
 function pointerDown(event: PointerEvent) {
   if (event.button !== 0 || !event.isPrimary || !current.value || busy.value || !previewReady.value || gesture.value) return
-  if (textDraft.value) { textInput.value?.focus(); return }
+  if (textDraft.value) return
+  stopWheelZoom()
   const point = pointAt(event)
   if (!point) return
   const state = current.value
@@ -555,6 +648,7 @@ function openMenu(event: MouseEvent) {
   menu.value = { x: rect.left, y: rect.bottom }
 }
 function onKey(event: KeyboardEvent) {
+  if (textDraft.value) return
   const modal = document.querySelector('[role="dialog"][aria-modal="true"]')
   if (modal && !modal.contains(viewport.value)) return
   if (event.key === 'Tab') {
@@ -576,9 +670,8 @@ function onKey(event: KeyboardEvent) {
     event.preventDefault()
     event.stopImmediatePropagation()
     if (menu.value) menu.value = null
-    else if (zoomHelp.value) zoomHelp.value = false
+    else if (zoomHelp.value) { zoomHelp.value = false; helpToggle.value?.focus({ preventScroll: true }) }
     else if (gesture.value) gesture.value = null
-    else if (textDraft.value) { textDraft.value = null; canvas.value?.focus({ preventScroll: true }) }
     else requestClose()
     return
   }
@@ -602,7 +695,7 @@ function onKey(event: KeyboardEvent) {
     if (key === 'z' && !event.shiftKey) undo()
     else if (key === 'y' || key === 'z') redo()
     else void output(key === 'c')
-  } else if (event.key === 'Delete') {
+  } else if ((event.key === 'Delete' || event.key === 'Backspace') && selected.value !== null && !textDraft.value) {
     event.preventDefault()
     event.stopImmediatePropagation()
     deleteMark()
@@ -631,8 +724,10 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   clearInterval(keepActive)
   cancelAnimationFrame(repaint)
+  stopWheelZoom()
   original.value?.close()
   preview.value?.close()
+  dragBase.value?.image.close()
   if (focusBefore?.isConnected) focusBefore.focus()
 })
 </script>
@@ -660,28 +755,32 @@ onBeforeUnmount(() => {
       <button class="btn btn-ghost btn-icon" :aria-label="t.editor.deleteMark" :title="t.editor.deleteMark" :disabled="selected === null || busy" @click="deleteMark"><Trash2 :size="16" /></button>
     </div>
     <div class="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-line px-3 py-2 text-[12px]">
-      <label class="flex items-center gap-1.5"><span>{{ t.editor.color }}</span><input v-model="color" type="color" class="h-7 w-9 cursor-pointer" /></label>
-      <template v-if="styleTool === 'text' || styleTool === 'step'">
-        <label class="flex items-center gap-1.5"><span>{{ styleTool === 'step' ? t.editor.stepSize : t.editor.fontSize }}</span><input :value="shownFontSize" type="number" min="8" max="256" class="input w-20" @change="changeFontSize" /> px</label>
-        <label v-if="styleTool === 'step'" class="flex items-center gap-1.5"><span>{{ t.editor.stepNumber }}</span><input :value="activeMark?.step ?? nextStep" type="number" min="1" max="10000" class="input w-24" @change="changeStep" /></label>
-        <span v-if="tool === 'text' && !textDraft" class="text-muted">{{ t.editor.textHint }}</span>
-        <button v-else-if="activeMark?.kind === 'text' && selected !== null && activeMark.points[0] && !textDraft" class="btn" @click="startText(activeMark.points[0], selected)">{{ t.editor.open }}</button>
+      <label v-if="styleTool !== 'text'" class="flex items-center gap-1.5"><span>{{ t.editor.color }}</span><input v-model="color" type="color" class="h-7 w-9 cursor-pointer" /></label>
+      <template v-if="styleTool === 'text'">
+        <button v-if="activeMark?.kind === 'text' && selected !== null && activeMark.points[0]" class="btn" @click="startText(activeMark.points[0], selected)">{{ t.editor.editText }}</button>
+        <span v-else class="text-muted">{{ t.editor.textHint }}</span>
+      </template>
+      <template v-else-if="styleTool === 'step'">
+        <label class="flex items-center gap-1.5"><span>{{ t.editor.stepSize }}</span><input :value="shownFontSize" type="number" min="8" max="256" class="input w-20" @change="changeFontSize" /> px</label>
+        <label class="flex items-center gap-1.5"><span>{{ t.editor.stepNumber }}</span><input :value="activeMark?.step ?? nextStep" type="number" min="1" max="10000" class="input w-24" @change="changeStep" /></label>
       </template>
       <label v-else-if="styleTool === 'blur'" class="flex items-center gap-1.5"><span>{{ t.editor.blurRadius }}</span><input :value="shownBlurRadius" type="range" min="1" max="40" class="w-28" @change="changeBlurRadius" /><span class="tabular-nums text-muted">{{ shownBlurRadius }} px</span></label>
       <label v-else class="flex items-center gap-1.5"><span>{{ t.editor.width }}</span><input v-model.number="width" type="range" min="1" max="20" class="w-20" /><span class="w-5 tabular-nums text-muted">{{ width }}</span></label>
-      <div class="ml-auto flex items-center gap-1" role="group" :aria-label="t.editor.zoom">
-        <div class="relative">
-          <button class="btn btn-icon" type="button" :aria-label="t.editor.zoomHelp" :aria-expanded="zoomHelp" @click="zoomHelp = !zoomHelp">?</button>
-          <div v-if="zoomHelp" class="card absolute right-0 z-30 mt-1 w-64 p-3 shadow-[var(--shadow-pop)]">
-            <p>{{ t.editor.zoomGestures }}</p>
-            <button class="btn mt-2" type="button" @click="setZoom('fit'); zoomHelp = false">{{ t.editor.fit }}</button>
-          </div>
-        </div>
-        <button class="btn btn-icon" type="button" :aria-label="t.editor.zoomOut" :disabled="scale <= zoomLevels[0]!" @click="stepZoom(-1)"><Minus :size="15" /></button>
-        <button class="btn min-w-14 tabular-nums" type="button" title="100%" @click="setZoom(1)">{{ Math.round(scale * 100) }}%</button>
-        <button class="btn btn-icon" type="button" :aria-label="t.editor.zoomIn" :disabled="scale >= zoomLevels[zoomLevels.length - 1]!" @click="stepZoom(1)"><Plus :size="15" /></button>
+      <div class="ml-auto flex flex-wrap items-center gap-2" role="group" :aria-label="t.editor.zoom">
+        <input type="range" min="0" max="1000" step="1" :value="Math.round(zoomRange)" :aria-label="t.editor.zoom" :aria-valuetext="zoomPercent" class="w-24 accent-accent sm:w-32" :disabled="!current || !!gesture || !!textDraft" @input="changeZoom" />
+        <span class="w-10 text-right tabular-nums text-muted" aria-hidden="true">{{ zoomPercent }}</span>
+        <button class="btn" type="button" :disabled="!current || !!gesture || !!textDraft || zoom === 'fit'" :title="t.editor.resetViewHint" @click="resetView"><RotateCcw :size="14" />{{ t.editor.resetView }}</button>
+        <button ref="helpToggle" class="btn btn-icon font-semibold" type="button" :aria-label="t.editor.zoomHelp" :aria-controls="zoomHelpId" :aria-expanded="zoomHelp" @click="zoomHelp = !zoomHelp">?</button>
       </div>
     </div>
+    <section v-show="zoomHelp" :id="zoomHelpId" :aria-label="t.editor.zoomHelp" class="shrink-0 border-b border-line bg-raised px-3 py-2.5 text-[12px]">
+      <dl class="ml-auto grid w-fit max-w-full gap-x-5 gap-y-1.5 sm:grid-cols-3">
+        <div v-for="hint in [{ keys: ['Ctrl', t.editor.wheelKey], label: t.editor.zoomAtPointer }, { keys: [t.editor.wheelKey], label: t.editor.scrollImage }, { keys: [t.editor.spaceKey], label: t.editor.panImage }]" :key="hint.label" class="flex flex-wrap items-center gap-1.5">
+          <dt class="flex items-center gap-1"><kbd v-for="key in hint.keys" :key="key" class="rounded border border-line bg-surface px-1.5 py-0.5 font-mono text-[11px] font-semibold">{{ key }}</kbd></dt>
+          <dd class="text-muted">{{ hint.label }}</dd>
+        </div>
+      </dl>
+    </section>
     <div ref="viewport" class="min-h-0 overflow-auto bg-black/30" :class="inline ? 'h-[clamp(240px,56vh,720px)] flex-none' : 'flex-1'" @wheel="wheelZoom"
       @pointerdown.capture="startPan" @pointermove.capture="movePan" @pointerup.capture="endPan" @pointercancel.capture="endPan" @lostpointercapture.capture="endPan">
       <div v-if="loading" class="grid h-full place-items-center text-muted" role="status">{{ t.common.loading }}</div>
@@ -693,20 +792,14 @@ onBeforeUnmount(() => {
           <canvas
             ref="canvas" :style="canvasStyle" tabindex="0" :aria-label="t.editor.canvas"
             class="block touch-none bg-black shadow-[var(--shadow-pop)] outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            :class="[spaceHeld ? (pan ? 'cursor-grabbing' : 'cursor-grab') : tool === 'select' ? 'cursor-default' : 'cursor-crosshair', { invisible: previewAtFullResolution !== fullResolution, '[image-rendering:pixelated]': scale > 1 }]"
+            :class="[spaceHeld ? (pan ? 'cursor-grabbing' : 'cursor-grab') : tool === 'select' ? 'cursor-default' : 'cursor-crosshair', { '[image-rendering:pixelated]': previewAtFullResolution && scale > 1 }]"
             @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointerleave="resizeHover = null"
             @pointercancel="gesture = null" @lostpointercapture="gesture = null" @dblclick="editTextAt"
           />
-          <form v-if="textDraft" :style="draftStyle" class="card absolute z-10 flex flex-col gap-2 p-2 shadow-[var(--shadow-pop)]" @submit.prevent="applyText">
-            <textarea ref="textInput" v-model="textDraft.value" :aria-label="t.editor.text" :placeholder="t.editor.textPlaceholder" maxlength="300" rows="2" class="input resize-y" :style="{ fontSize: `${Math.max(14, Math.min(40, shownFontSize * scale))}px` }" @keydown.ctrl.enter.prevent="applyText" />
-            <div class="flex justify-end gap-2">
-              <button type="button" class="btn" @click="textDraft = null">{{ t.common.cancel }}</button>
-              <button type="submit" class="btn btn-primary" :disabled="!textDraft.value.trim()">{{ t.common.save }}</button>
-            </div>
-          </form>
         </div>
       </div>
     </div>
+    <ScreenshotTextDialog v-if="textDraft" v-model="textDraft" @apply="applyText" @cancel="closeText" />
     <div v-if="error" role="alert" class="max-h-24 overflow-auto border-t border-danger/40 bg-danger/10 p-2 text-danger">{{ error }} <button v-if="!current && !loading" class="btn" @click="load">{{ t.gallery.retry }}</button></div>
     <div v-if="saveError" role="alert" class="flex flex-wrap items-center gap-2 border-t border-danger/40 bg-danger/10 p-2 text-danger">
       <span>{{ t.editor.saveFailed }} {{ saveError }}</span><button class="btn" @click="annotations.retry()">{{ t.gallery.retry }}</button>
