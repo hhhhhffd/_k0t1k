@@ -283,6 +283,23 @@ async fn send(
     Ok(answer)
 }
 
+pub(crate) async fn ask_catalog(
+    state: &AppState,
+    destination: &str,
+    messages: &[Message],
+) -> CommandResult<String> {
+    let (sender, model, key) = {
+        let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
+        if ai.config.endpoint != destination {
+            return Err(invalid("AI destination changed; reopen the search form"));
+        }
+        let (sender, model) = ai.sender()?;
+        (sender, model, ai.key.clone())
+    };
+    let answer = send(sender, model, messages, 64).await?;
+    Ok(mask_key(answer, key.as_deref()))
+}
+
 #[tauri::command]
 pub async fn ai_test_connection(state: State<'_, AppState>) -> CommandResult<()> {
     let (sender, model) = state

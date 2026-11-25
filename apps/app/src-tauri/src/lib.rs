@@ -1,5 +1,6 @@
 mod accounts;
 mod ai;
+mod ai_catalog;
 mod clients;
 mod cmdline;
 mod content;
@@ -105,6 +106,7 @@ pub fn run() {
             ai::ai_test_connection,
             ai::prepare_ai_crash,
             ai::analyze_ai_crash,
+            ai_catalog::ai_catalog_query,
             instances::list_instances,
             instances::create_instance,
             instances::rename_instance,

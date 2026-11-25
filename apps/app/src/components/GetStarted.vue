@@ -17,7 +17,7 @@ const emit = defineEmits<{ chosen: [] }>()
 const store = useInstancesStore()
 const tasks = useTasksStore()
 
-const createPage = ref<'custom' | 'import' | 'modrinth' | null>(null)
+const createPage = ref<'custom' | 'import' | 'catalog' | null>(null)
 
 function createClosed() {
   createPage.value = null
@@ -201,7 +201,7 @@ onMounted(() => {
         </li>
       </ul>
       <!-- the card is as tall as the left column; the catalog link sits at its bottom -->
-      <button v-if="popularState !== 'failed'" class="btn mt-auto self-start" @click="createPage = 'modrinth'"><Search :size="15" />{{ t.start.morePacks }}</button>
+      <button v-if="popularState !== 'failed'" class="btn mt-auto self-start" @click="createPage = 'catalog'"><Search :size="15" />{{ t.start.morePacks }}</button>
     </section>
 
     </div>

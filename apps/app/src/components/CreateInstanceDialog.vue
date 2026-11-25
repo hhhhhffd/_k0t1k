@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { open } from '@tauri-apps/plugin-dialog'
 import { FolderInput } from '@lucide/vue'
-import curseforgeLogo from '../assets/brands/curseforge.svg'
 import ftbLogo from '../assets/brands/ftb.svg'
-import modrinthLogo from '../assets/brands/modrinth.svg'
 import { computed, ref } from 'vue'
 import { fileUrl, isTauri } from '../api/commands'
 import type { ClientId, Instance, LoaderId } from '../api/types'
@@ -19,20 +17,19 @@ import McVersionList from './McVersionList.vue'
 import ModalDialog from './ModalDialog.vue'
 import PackBrowser, { type PackChoice } from './PackBrowser.vue'
 
-const props = defineProps<{ initialPage?: 'custom' | 'import' | 'modrinth' }>()
+const props = defineProps<{ initialPage?: 'custom' | 'import' | 'catalog' }>()
 const emit = defineEmits<{ close: [] }>()
 const store = useInstancesStore()
 const tasks = useTasksStore()
 const layout = useLayoutStore()
 const customization = useCustomizationStore()
 
-type Page = 'custom' | 'import' | 'modrinth' | 'curseForge' | 'ftb'
+type Page = 'custom' | 'import' | 'catalog' | 'ftb'
 /** Each page shows its platform's own logo; the import page a folder like Prism's. */
 const pages: { id: Page; logo?: string }[] = [
   { id: 'custom', logo: INSTANCE_ICONS.grass },
   { id: 'import' },
-  { id: 'modrinth', logo: modrinthLogo },
-  { id: 'curseForge', logo: curseforgeLogo },
+  { id: 'catalog' },
   { id: 'ftb', logo: ftbLogo },
 ]
 const page = ref<Page>(props.initialPage ?? 'custom')

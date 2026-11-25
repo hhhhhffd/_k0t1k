@@ -605,3 +605,5 @@ export const saveAiSettings = (settings: Pick<AiSettings, 'provider' | 'endpoint
 export const aiTestConnection = () => call<void>('ai_test_connection')
 export const prepareAiCrash = (sessionId: SessionId) => call<AiCrashPreview>('prepare_ai_crash', { sessionId })
 export const analyzeAiCrash = (sessionId: SessionId, preview: AiCrashPreview, language: 'ru' | 'en') => call<string>('analyze_ai_crash', { sessionId, preview, language })
+export const aiCatalogQuery = (destination: string, phrase: string, kind: ResourceKind) =>
+  call<string>('ai_catalog_query', { destination, phrase, kind })

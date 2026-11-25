@@ -633,6 +633,9 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       if (!aiSettings.configured) throw new Error('AI is not configured')
       return { destination: aiSettings.endpoint, provider: aiSettings.provider, model: aiSettings.model, local: aiSettings.provider === 'ollama', text: `Mock crash log for session ${String(a.sessionId)}` } satisfies AiCrashPreview
     case 'analyze_ai_crash': return a.language === 'ru' ? 'Пример анализа: проверьте журнал и установленные моды.' : 'Example diagnosis: check the log and installed mods.'
+    case 'ai_catalog_query':
+      if (!aiSettings.configured || a.destination !== aiSettings.endpoint) throw new Error('AI settings changed')
+      return a.kind === 'modpack' ? 'All the Mods' : 'Sodium'
     case 'list_instances': return clone({ instances, errors: [] })
     case 'create_instance': {
       const r = a.request as CreateInstanceRequest
