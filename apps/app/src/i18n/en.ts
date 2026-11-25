@@ -970,6 +970,7 @@ export const en = {
   sharedFolder: {
     names: { resourcepacks: 'Resource packs', shaderpacks: 'Shaders', screenshots: 'Screenshots', servers: 'Server list' },
     badge: 'Shared folder',
+    deleteNotice: 'The selected files will disappear from every instance using this shared folder. Separate copies are not deleted.',
     notes: {
       resourcepacks: 'Packs from here show in every instance that shares the resource pack folder.',
       shaderpacks: 'Shaders from here show in every instance that shares the shader folder.',

@@ -971,6 +971,7 @@ export const ru: Dictionary = {
   sharedFolder: {
     names: { resourcepacks: 'Ресурспаки', shaderpacks: 'Шейдеры', screenshots: 'Скриншоты', servers: 'Список серверов' },
     badge: 'Общая папка',
+    deleteNotice: 'Выбранные файлы исчезнут из всех сборок с этой общей папкой. Отдельные копии не удалятся.',
     notes: {
       resourcepacks: 'Паки отсюда видны во всех экземплярах с общей папкой ресурспаков.',
       shaderpacks: 'Шейдеры отсюда видны во всех экземплярах с общей папкой шейдеров.',

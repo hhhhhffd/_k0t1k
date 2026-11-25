@@ -652,7 +652,7 @@ const columns: { key: SortKey; label: () => string; class: string }[] = [
     <ConfirmDialog
       v-if="toDelete"
       :title="toDelete.length === 1 ? t.instance.deleteResource : t.instance.deleteResources(toDelete.length)"
-      :text="toDelete.map((r) => r.fileName).slice(0, 8).join(', ') + (toDelete.length > 8 ? '…' : '')"
+      :text="toDelete.slice(0, 8).map((r) => r.fileName).join(', ') + (toDelete.length > 8 ? '…' : '') + (sharedNote ? ` — ${t.sharedFolder.deleteNotice}` : '')"
       @confirm="confirmDelete"
       @close="toDelete = null"
     />
