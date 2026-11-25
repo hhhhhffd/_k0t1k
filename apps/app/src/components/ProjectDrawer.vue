@@ -216,8 +216,8 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
 <template>
   <Teleport to="body">
     <div class="anim-fade fixed inset-0 z-[55] flex items-center justify-center bg-black/50 p-3 sm:p-8" @mousedown.self="emit('close')">
-    <aside ref="dialog" class="card anim-pop flex h-[min(82vh,850px)] w-[min(1100px,90vw)] max-h-full max-w-full flex-col overflow-hidden bg-surface shadow-[var(--shadow-pop)]" role="dialog" aria-modal="true" :aria-label="hit.title" tabindex="-1">
-      <header class="flex flex-wrap items-start gap-3 border-b border-line p-4">
+    <aside ref="dialog" class="card anim-pop flex max-h-[min(82dvh,850px)] w-[min(1100px,90vw)] max-w-full flex-col overflow-hidden bg-surface shadow-[var(--shadow-pop)]" role="dialog" aria-modal="true" :aria-label="hit.title" tabindex="-1">
+      <header class="flex shrink-0 flex-wrap items-start gap-3 border-b border-line p-4">
         <ProjectIcon :hit="hit" :size="56" />
         <div class="min-w-0 flex-1">
           <h2 class="truncate text-[17px] font-bold">{{ hit.title }}</h2>
@@ -227,8 +227,7 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
             <span v-for="c in hit.categories" :key="c" class="badge">{{ c }}</span>
           </div>
         </div>
-        <button class="btn btn-ghost btn-icon" :aria-label="t.common.close" @click="emit('close')"><X :size="16" /></button>
-        <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-col sm:items-end">
+        <div class="order-1 flex w-full flex-wrap items-center gap-2 sm:order-none sm:w-auto sm:flex-col sm:items-end">
           <button v-if="quickFile?.url === null && safeHttps(quickFile.downloadPage)" class="btn btn-primary" :disabled="busy !== null || (isDatapack && (worldsLoading || !targetWorld))" @click="tasks.guard(() => openExternal(safeHttps(quickFile?.downloadPage)!))">
             <ExternalLink :size="14" />{{ t.browse.blockedLink }}
           </button>
@@ -241,12 +240,13 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
           <button class="max-w-64 truncate text-[12px] text-muted" @click="tab = 'download'">{{ targetOptions.find((option) => option.value === target)?.label || t.browse.noInstance }}<template v-if="isDatapack && targetWorld"> · {{ targetWorld }}</template></button>
           <button v-if="!quickVersion || (isDatapack && !targetWorld) || (quickFile?.url === null && !safeHttps(quickFile.downloadPage))" class="text-[12px] text-accent" @click="tab = 'download'">{{ t.browse.versions }}</button>
         </div>
+        <button class="btn btn-ghost btn-icon shrink-0" :aria-label="t.common.close" @click="emit('close')"><X :size="16" /></button>
       </header>
 
       <nav class="flex shrink-0 gap-1 border-b border-line px-4" :aria-label="hit.title">
         <button v-for="item in (['description', 'gallery', 'download'] as const)" :key="item" class="border-b-2 px-3 py-3 font-medium" :class="tab === item ? 'border-accent text-accent' : 'border-transparent text-muted'" :aria-current="tab === item ? 'page' : undefined" @click="tab = item">{{ t.browse.projectTabs[item] }}</button>
       </nav>
-      <div class="min-h-0 flex-1 overflow-y-auto p-4 sm:p-5">
+      <div class="min-h-0 overflow-y-auto p-4 sm:p-5">
         <template v-if="tab !== 'download'">
           <p v-if="projectLoading" class="text-faint" role="status">{{ t.common.loading }}</p>
           <div v-else-if="projectError" class="flex items-center gap-2 text-warn" role="alert">
@@ -344,7 +344,7 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
         </ul>
         </template>
       </div>
-      <footer class="border-t border-line p-3 text-[12px] text-faint"><ArrowUpRight :size="12" class="inline" /> {{ hit.slug }}</footer>
+      <footer class="shrink-0 border-t border-line p-3 text-[12px] text-faint"><ArrowUpRight :size="12" class="inline" /> {{ hit.slug }}</footer>
     </aside>
     </div>
   </Teleport>
