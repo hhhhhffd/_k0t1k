@@ -104,6 +104,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             ai::get_ai_settings,
             ai::save_ai_settings,
+            ai::list_ai_models,
+            ai::google::ai_google_login,
+            ai::google::cancel_ai_google_login,
+            ai::google::disconnect_ai_google,
             ai::ai_test_connection,
             ai::prepare_ai_crash,
             ai::analyze_ai_crash,

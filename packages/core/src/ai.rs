@@ -5,18 +5,23 @@
 //! Credential persistence, streaming and tool calls are not implemented.
 
 pub mod google_oauth;
+mod models;
+pub use models::ModelInfo;
 
 use std::time::Duration;
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use thiserror::Error;
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const SETTINGS_FILE: &str = "k0t1k-ai.json";
 
 /// Atomically persist non-secret AI settings using the shared settings writer.
-pub fn write_settings<T: Serialize>(paths: &crate::paths::Paths, settings: &T) -> crate::error::Result<()> {
+pub fn write_settings<T: Serialize>(
+    paths: &crate::paths::Paths,
+    settings: &T,
+) -> crate::error::Result<()> {
     crate::settings::write_json_atomic(&paths.root().join(SETTINGS_FILE), settings)
 }
 
@@ -101,7 +106,9 @@ impl Sender {
             || url.query().is_some()
             || url.fragment().is_some()
         {
-            return Err(ChatError::Configuration("endpoint must be HTTPS or loopback HTTP and contain no credentials, query or fragment"));
+            return Err(ChatError::Configuration(
+                "endpoint must be HTTPS or loopback HTTP and contain no credentials, query or fragment",
+            ));
         }
         if timeout.is_zero() {
             return Err(ChatError::Configuration("timeout must be positive"));
@@ -119,10 +126,13 @@ impl Sender {
         }
         if host == "localhost" {
             use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
-            builder = builder.resolve_to_addrs("localhost", &[
-                SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
-                SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
-            ]);
+            builder = builder.resolve_to_addrs(
+                "localhost",
+                &[
+                    SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+                    SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+                ],
+            );
         }
         let client = builder.build().map_err(|_| ChatError::Transport)?;
         Ok(Self {
@@ -136,7 +146,12 @@ impl Sender {
     /// Sends exactly one non-streaming request; no provider error body is exposed.
     pub async fn send(&self, request: &ChatRequest<'_>) -> Result<String, ChatError> {
         let body = request_body(self.provider, request)?;
-        let mut builder = self.client.post(self.endpoint.clone()).json(&body);
+        let builder = self.client.post(self.endpoint.clone()).json(&body);
+        let value = self.json_response(self.auth(builder)).await?;
+        response_text(self.provider, &value)
+    }
+
+    fn auth(&self, mut builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         if let Some(key) = &self.api_key {
             builder = match self.provider {
                 Provider::Ollama | Provider::OpenAiCompatible | Provider::GeminiVertex => {
@@ -149,6 +164,10 @@ impl Sender {
         if self.provider == Provider::Claude {
             builder = builder.header("anthropic-version", "2023-06-01");
         }
+        builder
+    }
+
+    async fn json_response(&self, builder: reqwest::RequestBuilder) -> Result<Value, ChatError> {
         let mut response = builder.send().await.map_err(|_| ChatError::Transport)?;
         if !response.status().is_success() {
             return Err(ChatError::HttpStatus(response.status().as_u16()));
@@ -160,9 +179,7 @@ impl Sender {
             }
             bytes.extend_from_slice(&chunk);
         }
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| ChatError::InvalidResponse)?;
-        response_text(self.provider, &value)
+        serde_json::from_slice(&bytes).map_err(|_| ChatError::InvalidResponse)
     }
 }
 
@@ -325,28 +342,34 @@ mod tests {
     #[test]
     fn rejects_unsafe_endpoints_and_missing_keys() {
         let timeout = Duration::from_secs(1);
-        assert!(Sender::new(
-            Provider::Ollama,
-            "http://example.com/api/chat",
-            None,
-            timeout
-        )
-        .is_err());
-        assert!(Sender::new(
-            Provider::Ollama,
-            "https://example.com/api?key=secret",
-            None,
-            timeout
-        )
-        .is_err());
+        assert!(
+            Sender::new(
+                Provider::Ollama,
+                "http://example.com/api/chat",
+                None,
+                timeout
+            )
+            .is_err()
+        );
+        assert!(
+            Sender::new(
+                Provider::Ollama,
+                "https://example.com/api?key=secret",
+                None,
+                timeout
+            )
+            .is_err()
+        );
         assert!(Sender::new(Provider::Gemini, "https://example.com", None, timeout).is_err());
-        assert!(Sender::new(
-            Provider::Ollama,
-            "http://127.0.0.1:11434/api/chat",
-            None,
-            timeout
-        )
-        .is_ok());
+        assert!(
+            Sender::new(
+                Provider::Ollama,
+                "http://127.0.0.1:11434/api/chat",
+                None,
+                timeout
+            )
+            .is_ok()
+        );
     }
 
     #[tokio::test]
@@ -382,12 +405,17 @@ mod tests {
                 }
             }
             let text = String::from_utf8(data).unwrap();
-            assert!(text
-                .to_ascii_lowercase()
-                .contains("authorization: bearer secret"));
+            assert!(
+                text.to_ascii_lowercase()
+                    .contains("authorization: bearer secret")
+            );
             assert!(text.contains("\"stream\":false"));
             let body = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
-            let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
             socket.write_all(response.as_bytes()).await.unwrap();
         });
         let sender = Sender::new(

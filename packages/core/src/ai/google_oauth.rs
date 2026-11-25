@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -20,6 +20,8 @@ pub enum OAuthError {
     Configuration,
     #[error("invalid OAuth callback")]
     InvalidCallback,
+    #[error("Google sign-in was not approved")]
+    Denied,
     #[error("OAuth transport failed")]
     Transport,
     #[error("OAuth token endpoint returned HTTP {0}")]
@@ -32,6 +34,7 @@ pub enum OAuthError {
 /// Exchanging consumes the attempt even on validation or network failure.
 pub struct Authorization {
     client_id: String,
+    client_secret: Option<String>,
     redirect: reqwest::Url,
     verifier: String,
     state: String,
@@ -69,10 +72,16 @@ impl Authorization {
         }
         Ok(Self {
             client_id,
+            client_secret: None,
             redirect,
             verifier: random_value(),
             state: random_value(),
         })
+    }
+
+    pub fn with_client_secret(mut self, secret: Option<String>) -> Self {
+        self.client_secret = secret;
+        self
     }
 
     pub fn authorization_url(&self) -> reqwest::Url {
@@ -89,6 +98,10 @@ impl Authorization {
         url
     }
 
+    pub fn validate_callback(&self, callback: &str) -> Result<(), OAuthError> {
+        self.callback_code(callback).map(|_| ())
+    }
+
     fn callback_code(&self, callback: &str) -> Result<String, OAuthError> {
         let callback = reqwest::Url::parse(callback).map_err(|_| OAuthError::InvalidCallback)?;
         if callback.scheme() != self.redirect.scheme()
@@ -103,16 +116,21 @@ impl Authorization {
         }
         let mut state = None;
         let mut code = None;
+        let mut denied = false;
         for (key, value) in callback.query_pairs() {
             match key.as_ref() {
                 "state" if state.is_none() => state = Some(value.into_owned()),
                 "code" if code.is_none() => code = Some(value.into_owned()),
+                "error" if !denied && !value.is_empty() => denied = true,
                 "state" | "code" | "error" => return Err(OAuthError::InvalidCallback),
                 _ => {}
             }
         }
-        if state.as_deref() != Some(self.state.as_str()) {
+        if state.as_deref() != Some(self.state.as_str()) || (code.is_some() && denied) {
             return Err(OAuthError::InvalidCallback);
+        }
+        if denied {
+            return Err(OAuthError::Denied);
         }
         code.filter(|c| !c.is_empty())
             .ok_or(OAuthError::InvalidCallback)
@@ -133,15 +151,19 @@ impl Authorization {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| OAuthError::Transport)?;
+        let mut form = vec![
+            ("client_id", self.client_id.as_str()),
+            ("code", code.as_str()),
+            ("code_verifier", self.verifier.as_str()),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", self.redirect.as_str()),
+        ];
+        if let Some(secret) = self.client_secret.as_deref() {
+            form.push(("client_secret", secret));
+        }
         let mut response = client
             .post(TOKEN_ENDPOINT)
-            .form(&[
-                ("client_id", self.client_id.as_str()),
-                ("code", code.as_str()),
-                ("code_verifier", self.verifier.as_str()),
-                ("grant_type", "authorization_code"),
-                ("redirect_uri", self.redirect.as_str()),
-            ])
+            .form(&form)
             .send()
             .await
             .map_err(|_| OAuthError::Transport)?;
@@ -203,6 +225,15 @@ mod tests {
             auth.state
         );
         assert_eq!(auth.callback_code(&callback).unwrap(), "abc");
+        let denied = callback.replace("code=abc", "error=access_denied");
+        assert!(matches!(
+            auth.validate_callback(&denied),
+            Err(OAuthError::Denied)
+        ));
+        assert!(matches!(
+            auth.validate_callback(&denied.replace(&auth.state, "spoofed")),
+            Err(OAuthError::InvalidCallback)
+        ));
         for bad in [
             callback.replace("43917", "43918"),
             callback.replace("/callback?", "/other?"),

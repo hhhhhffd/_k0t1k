@@ -1,7 +1,7 @@
 // In-browser mock backend, used automatically when the app runs outside Tauri.
 // It implements the same commands/events as the Rust side so the UI can be developed in a browser.
 import type {
-  AiSettings, AiCrashPreview,
+  AiSettings, AiCrashPreview, AiProvider,
   Account,
   ClientId,
   ContentFilterOptions,
@@ -611,7 +611,10 @@ function exportEntries(inst: Instance, dir: string): ExportEntry[] {
     .sort((x, y) => Number(y.isDir) - Number(x.isDir) || x.name.localeCompare(y.name))
 }
 
-let aiSettings: AiSettings = { provider: 'ollama', endpoint: 'http://127.0.0.1:11434/api/chat', model: '', hasKey: false, configured: false }
+let aiSettings: AiSettings = { provider: 'ollama', endpoint: 'http://127.0.0.1:11434/api/chat', model: '', hasKey: false, configured: false, googleConnected: false }
+let aiGoogleAttempt = 0
+const aiBinding = (provider: AiProvider, endpoint: string) => provider === 'gemini' || provider === 'geminiVertex'
+  ? endpoint.replace(/\/models\/[^/]+:generateContent$/, '/models/{model}:generateContent') : endpoint
 
 // ---- command table ----
 async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Record<string, string>): Promise<unknown> {
@@ -619,13 +622,39 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
   const a: Args = input instanceof Uint8Array ? {} : input
   switch (cmd) {
     case 'get_ai_settings': return clone(aiSettings)
+    case 'list_ai_models': {
+      if (aiSettings.provider !== 'ollama' && !aiSettings.hasKey && !aiSettings.googleConnected) throw new Error('AI credentials are not configured')
+      const models = {
+        ollama: [{ id: 'mock-local', displayName: 'Local model' }],
+        openAiCompatible: [{ id: 'mock-openai', displayName: 'OpenAI model' }],
+        claude: [{ id: 'mock-claude', displayName: 'Claude model' }],
+        gemini: [{ id: 'gemini-mock', displayName: 'Gemini model' }],
+        geminiVertex: [{ id: 'gemini-vertex-mock', displayName: 'Vertex model' }],
+      }
+      return clone(models[aiSettings.provider])
+    }
     case 'save_ai_settings': {
       const next = a.settings as Pick<AiSettings, 'provider' | 'endpoint' | 'model'>
-      const sameBinding = next.provider === aiSettings.provider && next.endpoint === aiSettings.endpoint
+      const sameBinding = next.provider === aiSettings.provider && aiBinding(next.provider, next.endpoint) === aiBinding(aiSettings.provider, aiSettings.endpoint)
       const hasKey = typeof a.apiKey === 'string' ? a.apiKey.length > 0 : sameBinding && aiSettings.hasKey
-      aiSettings = { ...next, hasKey, configured: !!next.endpoint.trim() && !!next.model.trim() && (next.provider === 'ollama' || hasKey) }
+      const googleConnected = sameBinding && aiSettings.googleConnected
+      if (!sameBinding) aiGoogleAttempt++
+      aiSettings = { ...next, hasKey, googleConnected, configured: !!next.model.trim() && (next.provider === 'ollama' || hasKey || googleConnected) }
       return clone(aiSettings)
     }
+    case 'ai_google_login': {
+      if (aiSettings.provider !== 'geminiVertex' || typeof a.clientId !== 'string' || !a.clientId.endsWith('.apps.googleusercontent.com')) throw new Error('Invalid Vertex connection or Desktop client ID')
+      const attempt = ++aiGoogleAttempt
+      await sleep(400)
+      if (attempt !== aiGoogleAttempt) throw new Error('Google sign-in cancelled')
+      aiSettings = { ...aiSettings, googleConnected: true, configured: !!aiSettings.model.trim() }
+      return clone(aiSettings)
+    }
+    case 'cancel_ai_google_login': aiGoogleAttempt++; return undefined
+    case 'disconnect_ai_google':
+      aiGoogleAttempt++
+      aiSettings = { ...aiSettings, googleConnected: false, configured: !!aiSettings.model.trim() && aiSettings.hasKey }
+      return clone(aiSettings)
     case 'ai_test_connection':
       if (!aiSettings.configured) throw new Error('AI is not configured')
       return undefined

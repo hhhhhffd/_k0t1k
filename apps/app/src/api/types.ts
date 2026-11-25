@@ -891,7 +891,8 @@ export interface RepairReport {
 export type WindowControlsSide = 'left' | 'right'
 
 export type AiProvider = 'ollama' | 'openAiCompatible' | 'claude' | 'gemini' | 'geminiVertex'
-export interface AiSettings { provider: AiProvider; endpoint: string; model: string; hasKey: boolean; configured: boolean }
+export interface AiSettings { provider: AiProvider; endpoint: string; model: string; hasKey: boolean; configured: boolean; googleConnected: boolean }
+export interface AiModelInfo { id: string; displayName?: string }
 export interface AiModpackMod { projectId: string; title: string; slug: string; versionId: string; versionName: string }
 export interface AiModpackPlan { mods: AiModpackMod[]; unavailable: string[] }
 export interface AiCrashPreview { destination: string; provider: AiProvider; model: string; local: boolean; text: string }

@@ -171,7 +171,7 @@
  */
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type {
-  AiSettings, AiCrashPreview, AiModpackPlan,
+  AiSettings, AiModelInfo, AiCrashPreview, AiModpackPlan,
   Account,
   AddFilesReport,
   AvailableUpdate,
@@ -603,6 +603,10 @@ export async function onDragDrop(cb: (event: DragDropEvent) => void): Promise<Un
 export const planAiModpack = (destination: string, phrase: string, minecraftVersion: string, loader: 'fabric' | 'quilt' | 'forge' | 'neoforge') =>
   call<AiModpackPlan>('plan_ai_modpack', { destination, phrase, minecraftVersion, loader })
 export const getAiSettings = () => call<AiSettings>('get_ai_settings')
+export const listAiModels = () => call<AiModelInfo[]>('list_ai_models')
+export const aiGoogleLogin = (clientId: string, clientSecret: string | null) => call<AiSettings>('ai_google_login', { clientId, clientSecret })
+export const cancelAiGoogleLogin = () => call<void>('cancel_ai_google_login')
+export const disconnectAiGoogle = () => call<AiSettings>('disconnect_ai_google')
 export const saveAiSettings = (settings: Pick<AiSettings, 'provider' | 'endpoint' | 'model'>, apiKey: string | null) => call<AiSettings>('save_ai_settings', { settings, apiKey })
 export const aiTestConnection = () => call<void>('ai_test_connection')
 export const prepareAiCrash = (sessionId: SessionId) => call<AiCrashPreview>('prepare_ai_crash', { sessionId })
