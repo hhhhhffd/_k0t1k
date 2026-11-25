@@ -11,14 +11,16 @@ export interface PackChoice {
 </script>
 
 <script setup lang="ts">
-import { Download, Search } from '@lucide/vue'
-import { computed, onMounted, ref, watch } from 'vue'
-import { ftbPackVersions, ftbSearchPacks, getProjectVersions, searchContent } from '../api/commands'
-import type { FtbPack, FtbVersion, ProjectVersion, SearchHit } from '../api/types'
+import { Download, Search, SlidersHorizontal } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { ftbPackVersions, ftbSearchPacks, getProjectVersions, listContentFilters, listMinecraftVersions, searchContent } from '../api/commands'
+import type { ContentFilterOptions, ContentSort, FtbPack, FtbVersion, ProjectVersion, SearchHit } from '../api/types'
 import { t } from '../i18n'
 import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
+import { catalogSearchCriteria, catalogSorts, emptyCatalogFilters } from '../utils/catalogFilters'
 import { formatCount, LOADER_LABELS } from '../utils/format'
+import CatalogFilters from './CatalogFilters.vue'
 import ProjectIcon from './ProjectIcon.vue'
 import SelectMenu from './SelectMenu.vue'
 
@@ -53,7 +55,34 @@ const selected = ref<PackItem | null>(null)
 const versions = ref<PackVersion[]>([])
 const versionId = ref('')
 const loadingVersions = ref(false)
+const filters = ref(emptyCatalogFilters())
+const sort = ref<ContentSort | 'default'>('default')
+const filterPanelId = useId()
+const showFilters = ref(false)
+const filterOptions = ref<ContentFilterOptions>()
+const filterOptionsState = ref<'loading' | 'failed'>()
+const versionChoices = ref<{ value: string; label: string }[]>([])
+const source = computed(() => props.platform === 'ftb' ? null : props.platform)
+const sortOptions = computed(() => source.value ? catalogSorts[source.value].map((value) => ({ value, label: t.browse.sorts[value] })) : [])
+const gameVersionOptions = computed(() => [{ value: '', label: t.browse.anyVersion }, ...versionChoices.value])
 
+async function loadOptions() {
+  if (!source.value || filterOptions.value || filterOptionsState.value === 'loading') return
+  filterOptionsState.value = 'loading'
+  try {
+    filterOptions.value = await listContentFilters(source.value, 'modpack')
+    filterOptionsState.value = undefined
+  } catch {
+    filterOptionsState.value = 'failed'
+  }
+}
+watch(showFilters, (open) => {
+  if (!open) return
+  void loadOptions()
+  if (!versionChoices.value.length) void tasks.guard(listMinecraftVersions).then((list) => {
+    versionChoices.value = (list ?? []).filter((version) => version.type === 'release').map((version) => ({ value: version.version, label: version.version }))
+  })
+})
 const fromHit = (hit: SearchHit): PackItem => ({
   id: hit.projectId, title: hit.title, author: hit.author, description: hit.description, iconUrl: hit.iconUrl, downloads: hit.downloads, hit,
 })
@@ -84,29 +113,47 @@ async function run(append = false) {
   const seq = ++searchSeq
   loading.value = true
   let next: PackItem[] | undefined
+  let nextTotal = 0
   if (props.platform === 'ftb') {
     next = (await tasks.guard(() => ftbSearchPacks(query.value.trim())))?.map(fromFtb)
-    if (next) total.value = next.length
+    nextTotal = next?.length ?? 0
   } else {
-    const platform = props.platform
+    const criteria = catalogSearchCriteria(props.platform, filters.value, sort.value)
     const page = await tasks.guard(() =>
-      searchContent({ platform, kind: 'modpack', query: query.value, offset: append ? items.value.length : 0, limit: PAGE }),
+      searchContent({ ...criteria, kind: 'modpack', query: query.value, offset: append ? items.value.length : 0, limit: PAGE }),
     )
     next = page?.hits.map(fromHit)
-    if (page) total.value = page.totalHits
+    nextTotal = page?.totalHits ?? 0
   }
   if (seq !== searchSeq) return // a newer search superseded this one
   loading.value = false
-  if (next) items.value = append ? [...items.value, ...next] : next
+  if (next) {
+    total.value = nextTotal
+    items.value = append ? [...items.value, ...next] : next
+  }
 }
+let versionSeq = 0
 let debounce: ReturnType<typeof setTimeout> | undefined
-watch(query, () => {
+watch([query, filters, sort], ([text], [previous]) => {
+  ++searchSeq
+  ++versionSeq
+  selected.value = null
+  versions.value = []
+  versionId.value = ''
+  choice.value = null
+  items.value = []
+  total.value = 0
+  loading.value = true
   clearTimeout(debounce)
-  debounce = setTimeout(() => void run(), 300)
+  debounce = setTimeout(() => void run(), text === previous ? 0 : 300)
+}, { flush: 'sync' })
+onBeforeUnmount(() => {
+  ++searchSeq
+  ++versionSeq
+  clearTimeout(debounce)
 })
 onMounted(() => void run())
 
-let versionSeq = 0
 async function select(item: PackItem) {
   const seq = ++versionSeq
   selected.value = item
@@ -120,7 +167,10 @@ async function select(item: PackItem) {
     list = (await tasks.guard(() => ftbPackVersions(packId)))?.map((v) => versionOfFtb(packId, v))
   } else {
     const hit = item.hit!
-    list = (await tasks.guard(() => getProjectVersions(hit.platform, hit.projectId, {})))?.map(versionOfProject)
+    const { gameVersion, loaders } = filters.value
+    list = (await tasks.guard(() => getProjectVersions(hit.platform, hit.projectId, { gameVersion: gameVersion || undefined })))
+      ?.filter((version) => !loaders.length || version.loaders.some((loader) => loaders.includes(loader.toLowerCase())))
+      .map(versionOfProject)
   }
   if (seq !== versionSeq) return
   loadingVersions.value = false
@@ -137,9 +187,18 @@ watch(versionId, (id) => {
 
 <template>
   <div class="flex min-h-0 flex-1 flex-col gap-3">
-    <div class="relative shrink-0">
-      <Search :size="15" class="pointer-events-none absolute top-2.5 left-2.5 text-faint" />
-      <input v-model="query" class="input !pl-8" :placeholder="t.create.packSearch" :aria-label="t.common.search" />
+    <div class="flex shrink-0 flex-wrap items-center gap-2">
+      <div class="relative min-w-36 flex-1">
+        <Search :size="15" class="pointer-events-none absolute top-2.5 left-2.5 text-faint" />
+        <input v-model="query" class="input !pl-8" :placeholder="t.create.packSearch" :aria-label="t.common.search" />
+      </div>
+      <template v-if="source">
+        <SelectMenu :model-value="sort" class="w-44" :options="sortOptions" :aria-label="t.browse.sortBy" @update:model-value="sort = $event as ContentSort | 'default'" />
+        <button type="button" class="btn" :aria-expanded="showFilters" :aria-controls="filterPanelId" @click="showFilters = !showFilters"><SlidersHorizontal :size="15" />{{ t.browse.filters }}</button>
+      </template>
+    </div>
+    <div v-if="source" v-show="showFilters" :id="filterPanelId" class="card max-h-[32dvh] shrink-0 overflow-y-auto p-3">
+      <CatalogFilters v-model="filters" :platform="source" kind="modpack" :options="filterOptions" :version-options="gameVersionOptions" :options-loading="filterOptionsState === 'loading'" :options-failed="filterOptionsState === 'failed'" @retry="loadOptions" />
     </div>
     <div class="flex min-h-0 flex-1 gap-3">
       <ul class="min-h-0 min-w-0 flex-1 overflow-y-auto rounded-lg border border-line bg-base p-1">

@@ -312,12 +312,25 @@ export type ResourceKind = 'mod' | 'resourcePack' | 'shaderPack' | 'dataPack' | 
 /** Kinds that exist as files inside an instance and can be installed into it. */
 export type LocalResourceKind = Exclude<ResourceKind, 'modpack' | 'world'>
 
+export type ContentSort = 'relevance' | 'downloads' | 'follows' | 'newest' | 'updated' | 'popularity' | 'name'
+
+export interface ContentFilterOptions {
+  categories: { id: string; label: string; group: string | null; parentId: string | null }[]
+  loaders: { id: string; label: string }[]
+}
+
 export interface SearchQuery {
   platform: Platform
   kind: ResourceKind
   query: string
   gameVersion?: string
   loader?: LoaderId
+  searchLoaders?: string[]
+  categories?: string[]
+  sort?: ContentSort
+  openSource?: boolean
+  environments?: string[]
+  excludedDisclosures?: string[]
   offset: number
   limit: number
 }

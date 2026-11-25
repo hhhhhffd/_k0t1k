@@ -3,6 +3,7 @@
 import type {
   Account,
   ClientId,
+  ContentFilterOptions,
   AddFilesReport,
   AvailableUpdate,
   BlockedFile,
@@ -289,11 +290,26 @@ function hitFor(platform: Platform, s: Seed): SearchHit {
   }
 }
 
+function contentFilterOptions(platform: Platform, kind: CatalogKind): ContentFilterOptions {
+  const tags = [...new Set((catalog[kind] ?? []).flatMap((seed) => seed[5]))]
+  const loaderLabels = kind === 'mod' || kind === 'modpack' ? ['Fabric', 'Forge', 'Quilt', 'NeoForge']
+    : kind === 'shaderPack' && platform === 'modrinth' ? ['Iris', 'OptiFine'] : []
+  return {
+    categories: tags.map((tag, i) => ({ id: platform === 'modrinth' ? tag : String(i + 1), label: tag, group: 'categories', parentId: null })),
+    loaders: loaderLabels.map((label) => ({ id: label.toLowerCase(), label })),
+  }
+}
+
 function searchContent(q: SearchQuery): SearchPage {
   const needle = q.query.trim().toLowerCase()
-  const all = catalog[q.kind as CatalogKind]
+  const options = contentFilterOptions(q.platform, q.kind as CatalogKind)
+  const tags = (q.categories ?? []).map((id) => options.categories.find((category) => category.id === id)?.label)
+  const all = (catalog[q.kind as CatalogKind] ?? [])
     .map((s) => hitFor(q.platform, s))
     .filter((h) => !needle || h.title.toLowerCase().includes(needle) || h.description.toLowerCase().includes(needle))
+    .filter((h) => tags.every((tag) => tag && h.categories.includes(tag)))
+  if (q.sort === 'name') all.sort((a, b) => a.title.localeCompare(b.title))
+  else if (q.sort === 'downloads' || q.sort === 'popularity' || (!q.sort && !needle)) all.sort((a, b) => b.downloads - a.downloads)
   return { hits: all.slice(q.offset, q.offset + q.limit), offset: q.offset, totalHits: all.length }
 }
 
@@ -777,6 +793,7 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       persistSettings()
       return undefined
     case 'select_account': settings.selectedAccountId = a.accountId as string; persistSettings(); return undefined
+    case 'list_content_filters': return contentFilterOptions(a.platform as Platform, a.kind as CatalogKind)
     case 'search_content': await sleep(250); return searchContent(a.query as SearchQuery)
     case 'get_project': {
       await sleep(250)

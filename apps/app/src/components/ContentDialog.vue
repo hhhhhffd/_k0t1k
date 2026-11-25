@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { Download, Search } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { listMinecraftVersions, searchContent } from '../api/commands'
-import type { LoaderId, MinecraftVersion, Platform, SearchHit } from '../api/types'
+import { Download, Search, SlidersHorizontal } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { listContentFilters, listMinecraftVersions, searchContent } from '../api/commands'
+import type { ContentFilterOptions, ContentSort, MinecraftVersion, Platform, SearchHit } from '../api/types'
 import { t } from '../i18n'
 import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
-import { errorMessage, formatCount, LOADER_LABELS, loaderOf, minecraftVersionOf } from '../utils/format'
+import { catalogSearchCriteria, catalogSorts, emptyCatalogFilters } from '../utils/catalogFilters'
+import { errorMessage, formatCount, loaderOf, minecraftVersionOf } from '../utils/format'
+import CatalogFilters from './CatalogFilters.vue'
 import curseforgeLogo from '../assets/brands/curseforge.svg'
 import modrinthLogo from '../assets/brands/modrinth.svg'
 import ModalDialog from './ModalDialog.vue'
@@ -24,10 +26,31 @@ const PAGE = 20
 const instance = computed(() => store.byId(props.instanceId))
 const platform = ref<Platform>('modrinth')
 const query = ref('')
-// filtered for the instance by default; both filters can be widened
-const gameVersion = ref(instance.value ? minecraftVersionOf(instance.value) : '')
-const loader = ref<LoaderId | ''>(props.kind === 'mod' && instance.value ? (loaderOf(instance.value)?.id ?? '') : '')
+// Start with the instance's version and loader, but keep each provider's picks independent.
+const defaultLoader = props.kind === 'mod' && instance.value ? loaderOf(instance.value)?.id.toLowerCase() : undefined
+const initialFilters = () => ({
+  ...emptyCatalogFilters(),
+  gameVersion: instance.value ? minecraftVersionOf(instance.value) : '',
+  loaders: defaultLoader ? [defaultLoader] : [],
+})
+const filters = ref({ modrinth: initialFilters(), curseForge: initialFilters() })
+const sort = ref<Record<Platform, ContentSort | 'default'>>({ modrinth: 'default', curseForge: 'default' })
 const mcVersions = ref<MinecraftVersion[]>([])
+const filterPanelId = useId()
+const showFilters = ref(window.innerWidth >= 1024)
+const options = ref<Partial<Record<Platform, ContentFilterOptions>>>({})
+const optionsState = ref<Partial<Record<Platform, 'loading' | 'failed'>>>({})
+
+async function loadOptions(source: Platform) {
+  if (options.value[source] || optionsState.value[source] === 'loading') return
+  optionsState.value[source] = 'loading'
+  try {
+    options.value[source] = await listContentFilters(source, props.kind)
+    delete optionsState.value[source]
+  } catch {
+    optionsState.value[source] = 'failed'
+  }
+}
 
 const hits = ref<SearchHit[]>([])
 const total = ref(0)
@@ -40,10 +63,8 @@ const versionOptions = computed(() => [
   { value: '', label: t.browse.anyVersion },
   ...mcVersions.value.map((v) => ({ value: v.version, label: v.version })),
 ])
-const loaderOptions = [
-  { value: '', label: t.browse.anyLoader },
-  ...(Object.entries(LOADER_LABELS) as [LoaderId, string][]).map(([value, label]) => ({ value, label })),
-]
+const sortOptions = computed(() => catalogSorts[platform.value].map((value) => ({ value, label: t.browse.sorts[value] })))
+const criteria = computed(() => catalogSearchCriteria(platform.value, filters.value[platform.value], sort.value[platform.value]))
 
 let requestSeq = 0
 async function run(append = false) {
@@ -52,11 +73,9 @@ async function run(append = false) {
   failure.value = null
   try {
     const result = await searchContent({
-      platform: platform.value,
+      ...criteria.value,
       kind: props.kind,
       query: query.value,
-      gameVersion: gameVersion.value || undefined,
-      loader: props.kind === 'mod' && loader.value ? loader.value : undefined,
       offset: append ? hits.value.length : 0,
       limit: PAGE,
     })
@@ -82,14 +101,13 @@ function reset() {
   failure.value = null
   loading.value = true
 }
-watch(query, () => {
+watch([query, criteria], ([text], [previous]) => {
   reset()
-  debounce = setTimeout(() => void run(), 250)
+  debounce = setTimeout(() => void run(), text === previous ? 0 : 250)
 }, { flush: 'sync' })
-watch([platform, gameVersion, loader], () => {
-  reset()
-  void run()
-}, { flush: 'sync' })
+watch([platform, showFilters], ([source, open]) => {
+  if (open) void loadOptions(source)
+}, { immediate: true })
 onBeforeUnmount(() => {
   ++requestSeq
   clearTimeout(debounce)
@@ -104,20 +122,24 @@ onMounted(async () => {
 
 <template>
   <ModalDialog :title="`${t.content.titles[kind]}${instance ? ` — ${instance.name}` : ''}`" large compact @close="emit('close')">
-    <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line p-4">
+    <div class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line p-3">
       <div class="flex gap-0.5 rounded-lg border border-line p-0.5" role="group">
-        <button class="btn btn-ghost h-7" :class="platform === 'modrinth' ? '!bg-accent !text-accent-fg' : ''" @click="platform = 'modrinth'"><img :src="modrinthLogo" alt="" class="size-4" />Modrinth</button>
-        <button class="btn btn-ghost h-7" :class="platform === 'curseForge' ? '!bg-accent !text-accent-fg' : ''" @click="platform = 'curseForge'"><img :src="curseforgeLogo" alt="" class="size-4" />CurseForge</button>
+        <button class="btn btn-ghost h-7" :aria-pressed="platform === 'modrinth'" :class="platform === 'modrinth' ? '!bg-accent !text-accent-fg' : ''" @click="platform = 'modrinth'"><img :src="modrinthLogo" alt="" class="size-4" />Modrinth</button>
+        <button class="btn btn-ghost h-7" :aria-pressed="platform === 'curseForge'" :class="platform === 'curseForge' ? '!bg-accent !text-accent-fg' : ''" @click="platform = 'curseForge'"><img :src="curseforgeLogo" alt="" class="size-4" />CurseForge</button>
       </div>
-      <div class="relative min-w-60 flex-1">
+      <div class="relative min-w-36 flex-1">
         <Search :size="15" class="pointer-events-none absolute top-2.5 left-2.5 text-faint" />
         <input v-model="query" class="input !pl-8" :placeholder="t.browse.searchPlaceholder" :aria-label="t.common.search" autofocus />
       </div>
-      <SelectMenu v-model="gameVersion" class="w-44" searchable :options="versionOptions" :aria-label="t.browse.gameVersion" />
-      <SelectMenu v-if="kind === 'mod'" v-model="loader" class="w-36" :options="loaderOptions" :aria-label="t.browse.loader" />
+      <SelectMenu :model-value="sort[platform]" class="w-44 max-w-full" :options="sortOptions" :aria-label="t.browse.sortBy" @update:model-value="sort[platform] = $event as ContentSort | 'default'" />
+      <button type="button" class="btn" :aria-expanded="showFilters && failure !== 'unavailable'" :aria-controls="filterPanelId" :disabled="failure === 'unavailable'" @click="showFilters = !showFilters"><SlidersHorizontal :size="15" />{{ t.browse.filters }}</button>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto p-4">
+    <div class="flex min-h-0 flex-col lg:flex-row">
+      <aside v-show="showFilters && failure !== 'unavailable'" :id="filterPanelId" class="max-h-[36dvh] shrink-0 overflow-y-auto border-b border-line p-3 lg:max-h-none lg:w-56 lg:border-r lg:border-b-0">
+        <CatalogFilters v-model="filters[platform]" :key="platform" :platform="platform" :kind="kind" :options="options[platform]" :version-options="versionOptions" :options-loading="optionsState[platform] === 'loading'" :options-failed="optionsState[platform] === 'failed'" @retry="loadOptions(platform)" />
+      </aside>
+      <div class="min-h-0 min-w-0 flex-1 overflow-y-auto p-3">
       <p class="mb-2 text-[12px] text-faint">{{ t.browse.results }}: {{ total }}</p>
       <ul class="grid grid-cols-[repeat(auto-fill,minmax(min(420px,100%),1fr))] gap-2">
         <li v-for="hit in hits" :key="hit.projectId">
@@ -143,6 +165,7 @@ onMounted(async () => {
       <p v-else-if="!hits.length" class="py-10 text-center text-faint">{{ t.common.nothingFound }}</p>
       <div v-if="!loading && !failure && hits.length < total" class="mt-3 flex justify-center">
         <button class="btn" @click="run(true)">{{ t.browse.loadMore }}</button>
+      </div>
       </div>
     </div>
 

@@ -229,6 +229,8 @@ import type {
   Screenshot,
   ScreenshotEditDocument,
   MediaItem,
+  ContentFilterOptions,
+  ResourceKind,
   SearchPage,
   SearchQuery,
   Server,
@@ -396,6 +398,7 @@ export const selectAccount = (accountId: string) => call<void>('select_account',
 
 // ---- content ----
 export const searchContent = (query: SearchQuery) => call<SearchPage>('search_content', { query })
+export const listContentFilters = (platform: Platform, kind: ResourceKind) => call<ContentFilterOptions>('list_content_filters', { platform, kind })
 export const getProject = (platform: Platform, projectId: string) =>
   call<Project>('get_project', { platform, projectId })
 export const getProjectVersions = (platform: Platform, projectId: string, filter: VersionFilter) =>
