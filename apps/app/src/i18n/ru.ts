@@ -842,6 +842,8 @@ export const ru: Dictionary = {
     proxyType: 'Тип прокси',
     proxyEndpoint: 'URL прокси',
     proxyHint: 'Укажите адрес и порт HTTP или SOCKS5 прокси, либо вставьте полный URL без логина и пароля.',
+    proxyInvalid: 'Укажите корректный адрес и порт HTTP или SOCKS5 без логина, пароля, пути и параметров.',
+    proxySaveError: 'Не удалось сохранить настройки прокси',
     proxyAuthentication: 'Авторизация на прокси',
     proxyUsername: 'Логин',
     proxyPassword: 'Пароль',

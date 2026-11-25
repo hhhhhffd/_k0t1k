@@ -841,6 +841,8 @@ export const en = {
     proxyType: 'Proxy type',
     proxyEndpoint: 'Proxy URL',
     proxyHint: 'Enter the HTTP or SOCKS5 proxy host and port, or paste the full URL without credentials.',
+    proxyInvalid: 'Enter a valid HTTP or SOCKS5 host and port without credentials, path, query or fragment.',
+    proxySaveError: 'Could not save proxy settings',
     proxyAuthentication: 'Proxy authentication',
     proxyUsername: 'Username',
     proxyPassword: 'Password',

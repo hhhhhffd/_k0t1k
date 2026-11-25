@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowRight } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, Library, Images, Settings, UserRound } from '@lucide/vue'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
@@ -12,26 +12,29 @@ const router = useRouter()
 
 const account = computed(() => settings.settings?.accounts.find((a) => a.id === settings.settings?.selectedAccountId))
 const links = computed(() => [
-  { label: t.nav.library, active: route.name === 'library' || route.name === 'instance', go: () => router.push('/') },
-  { label: t.gallery.title, active: route.name === 'gallery', go: () => router.push('/gallery') },
-  { label: t.nav.settings, active: route.name === 'settings', go: () => router.push('/settings') },
-  { label: account.value?.name ?? t.account.none, active: route.name === 'accounts', go: () => router.push('/accounts') },
+  { icon: Library, label: t.nav.library, active: route.name === 'library' || route.name === 'instance', go: () => router.push('/') },
+  { icon: Images, label: t.gallery.title, active: route.name === 'gallery', go: () => router.push('/gallery') },
+  { icon: Settings, label: t.nav.settings, active: route.name === 'settings', go: () => router.push('/settings') },
+  { icon: UserRound, label: account.value?.name ?? t.account.none, active: route.name === 'accounts', go: () => router.push('/accounts') },
 ])
 </script>
 
 <template>
   <div class="flex h-12 shrink-0 items-center gap-1 border-b border-line bg-surface px-3">
     <button class="btn btn-ghost btn-icon h-8 w-8" :title="t.nav.back" :aria-label="t.nav.back" @click="router.back()"><ArrowLeft :size="18" class="text-icon" /></button>
-    <button class="btn btn-ghost btn-icon mr-3 h-8 w-8" :title="t.nav.forward" :aria-label="t.nav.forward" @click="router.forward()"><ArrowRight :size="18" class="text-icon" /></button>
+    <button class="btn btn-ghost btn-icon mr-1 h-8 w-8 sm:mr-3" :title="t.nav.forward" :aria-label="t.nav.forward" @click="router.forward()"><ArrowRight :size="18" class="text-icon" /></button>
     <button
       v-for="link in links"
       :key="link.label"
-      class="nav-link h-full px-3 text-[18px] font-bold tracking-wide uppercase transition-colors"
+      class="nav-link h-full min-w-0 flex-1 justify-center px-2 text-[18px] font-bold tracking-wide uppercase transition-colors sm:flex-none sm:px-3"
       :class="link.active ? 'nav-link-active text-accent' : 'text-fg hover:text-accent'"
+      :title="link.label"
+      :aria-label="link.label"
       :aria-current="link.active ? 'page' : undefined"
       @click="link.go()"
     >
-      <span class="max-w-60 truncate">{{ link.label }}</span>
+      <component :is="link.icon" :size="19" class="sm:hidden" />
+      <span class="hidden max-w-60 truncate sm:block">{{ link.label }}</span>
     </button>
   </div>
 </template>

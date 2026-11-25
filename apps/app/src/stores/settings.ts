@@ -114,9 +114,29 @@ export const useSettingsStore = defineStore('settings', () => {
     systemFonts.value ??= await api.listSystemFonts()
   }
 
+  // Serialize full-settings writes so an older request cannot overwrite a newer edit.
+  let writeQueue: Promise<void> = Promise.resolve()
+  function enqueueWrite(write: () => Promise<void>) {
+    const result = writeQueue.then(write)
+    writeQueue = result.catch(() => {})
+    return result
+  }
+
   /** Persist the current (already mutated) settings. */
-  async function save() {
-    if (settings.value) await api.saveSettings(settings.value)
+  function save() {
+    return enqueueWrite(async () => {
+      if (settings.value) await api.saveSettings(JSON.parse(JSON.stringify(settings.value)))
+    })
+  }
+
+  function saveProxy(proxy: GlobalSettings['proxy']) {
+    return enqueueWrite(async () => {
+      if (!settings.value) return
+      const snapshot = JSON.parse(JSON.stringify(settings.value)) as GlobalSettings
+      snapshot.proxy = { ...proxy }
+      await api.saveSettings(snapshot)
+      if (settings.value) settings.value.proxy = { ...proxy }
+    })
   }
 
   async function setUi(patch: Partial<GlobalSettings['ui']>) {
@@ -160,5 +180,5 @@ export const useSettingsStore = defineStore('settings', () => {
     settings.value.onboarding[flag[step]] = true
   }
 
-  return { settings, themeFiles, systemFonts, loadSystemFonts, load, setThemeFiles, save, setUi, reapply, addAccount, removeAccount, selectAccount, markOnboarding }
+  return { settings, themeFiles, systemFonts, loadSystemFonts, load, setThemeFiles, save, saveProxy, setUi, reapply, addAccount, removeAccount, selectAccount, markOnboarding }
 })

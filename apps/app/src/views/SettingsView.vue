@@ -100,22 +100,73 @@ const restartNeeded = ref(false)
 const uninstallPlan = ref<UninstallPlan | null>(null)
 
 const s = computed(() => store.settings)
+const sectionOptions = computed(() => sectionIds.map((id) => ({ value: id, label: t.settings.sections[id] })))
 const proxyTypes = [{ value: 'http', label: 'HTTP' }, { value: 'socks5', label: 'SOCKS5' }]
+const proxyDraft = ref({ ...(s.value?.proxy ?? { enabled: false, endpoint: '', passToMinecraft: false }) })
+const proxyError = ref('')
+let proxyRevision = 0
+let proxyTimer: ReturnType<typeof setTimeout> | undefined
 const emptyProxyType = ref('http')
 const proxyType = computed({
-  get: () => s.value?.proxy.endpoint.match(/^(http|socks5):\/\//)?.[1] ?? emptyProxyType.value,
+  get: () => proxyDraft.value.endpoint.match(/^(http|socks5):\/\//)?.[1] ?? emptyProxyType.value,
   set: (kind: string) => {
-    if (!s.value || !proxyTypes.some((type) => type.value === kind)) return
+    if (!proxyTypes.some((type) => type.value === kind)) return
     emptyProxyType.value = kind
-    const endpoint = s.value.proxy.endpoint.replace(/^(http|socks5):\/\//, '')
-    if (endpoint) s.value.proxy.endpoint = `${kind}://${endpoint}`
+    const endpoint = proxyDraft.value.endpoint.replace(/^(http|socks5):\/\//, '')
+    if (endpoint) proxyDraft.value.endpoint = `${kind}://${endpoint}`
   },
 })
 function normalizeProxyUrl() {
-  const proxy = s.value?.proxy
-  if (proxy && proxy.endpoint && !proxy.endpoint.includes('://')) {
-    proxy.endpoint = `${proxyType.value}://${proxy.endpoint}`
+  if (proxyDraft.value.endpoint && !proxyDraft.value.endpoint.includes('://')) {
+    proxyDraft.value.endpoint = `${proxyType.value}://${proxyDraft.value.endpoint}`
   }
+}
+function validProxy(endpoint: string, enabled: boolean) {
+  if (!endpoint && !enabled) return true
+  if (endpoint.trim() !== endpoint || endpoint.includes('@')) return false
+  const match = endpoint.match(/^(http|socks5):\/\/(\[[^\]]+\]|[^/:?#]+):(\d+)\/?$/)
+  if (!match || Number(match[3]) < 1 || Number(match[3]) > 65535) return false
+  try {
+    const url = new URL(endpoint)
+    return !!url.hostname && !url.username && !url.password && !url.search && !url.hash && (url.pathname === '/' || url.pathname === '')
+  } catch { return false }
+}
+async function persistProxy(revision: number) {
+  const candidate = { ...proxyDraft.value }
+  if (candidate.endpoint && !candidate.endpoint.includes('://')) candidate.endpoint = `${proxyType.value}://${candidate.endpoint}`
+  if (!validProxy(candidate.endpoint, candidate.enabled)) {
+    // Allow disabling an active proxy without discarding an invalid address draft.
+    if (!candidate.enabled && s.value?.proxy.enabled) {
+      try {
+        await store.saveProxy({ ...s.value.proxy, enabled: false })
+      } catch (error) {
+        if (revision === proxyRevision) proxyError.value = `${t.settings.proxySaveError}: ${String(error)}`
+        return false
+      }
+    }
+    if (revision === proxyRevision) proxyError.value = t.settings.proxyInvalid
+    return false
+  }
+  try {
+    await store.saveProxy(candidate)
+    if (revision === proxyRevision) proxyError.value = ''
+    return true
+  } catch (error) {
+    if (revision === proxyRevision) proxyError.value = `${t.settings.proxySaveError}: ${String(error)}`
+    return false
+  }
+}
+watch(proxyDraft, () => {
+  const revision = ++proxyRevision
+  clearTimeout(proxyTimer)
+  proxyError.value = ''
+  proxyTimer = setTimeout(() => void persistProxy(revision), 400)
+}, { deep: true })
+function setProxyEnabled(enabled: boolean) {
+  if (proxyDraft.value.enabled === enabled) {
+    clearTimeout(proxyTimer)
+    void persistProxy(++proxyRevision)
+  } else proxyDraft.value.enabled = enabled
 }
 const authSupported = ref(false)
 const authEndpoint = ref('')
@@ -129,19 +180,21 @@ async function checkProxyAuth() {
   const status = await tasks.guard(proxyAuthStatus)
   if (!status) return
   authSupported.value = status.supported
-  authEndpoint.value = status.configured ? endpoint : ''
+  if (s.value?.proxy.endpoint === endpoint) authEndpoint.value = status.configured ? endpoint : ''
 }
 watch(section, (id) => { if (id === 'network') void checkProxyAuth() }, { immediate: true })
 
 async function updateProxyAuth(clear = false) {
   if (savingProxyAuth.value || !s.value) return
-  const endpoint = s.value.proxy.endpoint
   savingProxyAuth.value = true
   try {
+    if (!clear) clearTimeout(proxyTimer)
+    const revision = proxyRevision
+    if (!clear && (!(await persistProxy(revision)) || revision !== proxyRevision)) return
+    const endpoint = s.value.proxy.endpoint
     const done = await tasks.guard(async () => {
       if (clear) await clearProxyAuth()
       else {
-        await store.save()
         await saveProxyAuth(endpoint, proxyUsername.value, proxyPassword.value)
       }
       return true
@@ -263,8 +316,11 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
 </script>
 
 <template>
-  <div v-if="s" class="flex gap-8 p-6">
-    <nav class="sticky top-6 flex h-fit w-52 shrink-0 flex-col gap-1" :aria-label="t.settings.title">
+  <div v-if="s" class="flex flex-col gap-4 p-4 sm:flex-row sm:gap-8 sm:p-6">
+    <div class="sm:hidden">
+      <SelectMenu :model-value="section" :options="sectionOptions" :aria-label="t.settings.title" @update:model-value="section = asSection($event) ?? section" />
+    </div>
+    <nav class="sticky top-6 hidden h-fit w-52 shrink-0 flex-col gap-1 sm:flex" :aria-label="t.settings.title">
       <h1 class="mb-2 px-3 text-xl font-bold">{{ t.settings.title }}</h1>
       <button
         v-for="id in sectionIds"
@@ -339,7 +395,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
 
       <section v-else-if="section === 'network'" class="card flex flex-col gap-4 p-4">
         <label class="flex items-center gap-3">
-          <ToggleSwitch v-model="s.proxy.enabled" :label="t.settings.proxyEnable" />
+          <ToggleSwitch :model-value="s.proxy.enabled" :label="t.settings.proxyEnable" @update:model-value="setProxyEnabled($event)" />
           <span class="font-medium">{{ t.settings.proxyEnable }}</span>
         </label>
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_1fr]">
@@ -349,10 +405,11 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
           </div>
           <label class="flex flex-col gap-1">
             <span class="font-medium">{{ t.settings.proxyEndpoint }}</span>
-            <input v-model.trim="s.proxy.endpoint" @blur="normalizeProxyUrl" class="input font-mono" :placeholder="`${proxyType}://127.0.0.1:7890`" autocomplete="off" spellcheck="false" />
+            <input v-model.trim="proxyDraft.endpoint" @blur="normalizeProxyUrl" class="input font-mono" :placeholder="`${proxyType}://127.0.0.1:7890`" autocomplete="off" spellcheck="false" />
           </label>
         </div>
         <p class="text-[12px] text-faint">{{ t.settings.proxyHint }}</p>
+        <p v-if="proxyError" role="alert" class="text-[12px] text-danger">{{ proxyError }}</p>
         <div v-if="authSupported" class="flex flex-col gap-2 rounded-lg border border-line p-3">
           <p class="font-medium">{{ t.settings.proxyAuthentication }} <span v-if="authenticatedProxy" class="badge badge-ok">{{ t.settings.proxyAuthSaved }}</span></p>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -360,13 +417,13 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
             <label class="flex flex-col gap-1"><span>{{ t.settings.proxyPassword }}</span><input v-model="proxyPassword" type="password" autocomplete="new-password" class="input" /></label>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button class="btn" :disabled="savingProxyAuth || !s.proxy.endpoint || !proxyUsername || !proxyPassword" @click="updateProxyAuth()">{{ t.settings.saveProxyAuth }}</button>
+            <button class="btn" :disabled="savingProxyAuth || !proxyDraft.endpoint || !proxyUsername || !proxyPassword" @click="updateProxyAuth()">{{ t.settings.saveProxyAuth }}</button>
             <button v-if="authenticatedProxy" class="btn btn-ghost" :disabled="savingProxyAuth" @click="updateProxyAuth(true)">{{ t.settings.clearProxyAuth }}</button>
           </div>
           <p class="text-[12px] text-faint">{{ t.settings.proxyAuthHint }}</p>
         </div>
         <label class="flex items-start gap-3">
-          <input v-model="s.proxy.passToMinecraft" type="checkbox" :disabled="!s.proxy.enabled || authenticatedProxy" />
+          <input v-model="proxyDraft.passToMinecraft" type="checkbox" :disabled="!s.proxy.enabled || authenticatedProxy" />
           <span><span class="block font-medium">{{ t.settings.proxyMinecraft }}</span><span class="text-[12px] text-faint">{{ t.settings.proxyMinecraftHint }}</span></span>
         </label>
         <p class="text-[12px] text-muted">{{ t.settings.proxyRestart }}</p>
@@ -417,7 +474,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
         </section>
         <section class="card flex flex-col gap-2 p-4">
           <span><span class="block font-medium">{{ t.settings.scale }}</span><span class="text-[12px] text-faint">{{ t.settings.scaleHint(autoScale()) }}</span></span>
-          <div class="flex gap-1 rounded-lg bg-raised p-1" role="radiogroup" :aria-label="t.settings.scale">
+          <div class="flex flex-wrap gap-1 rounded-lg bg-raised p-1" role="radiogroup" :aria-label="t.settings.scale">
             <button
               v-for="option in ([null, 100, 125, 150, 175, 200] as const)"
               :key="String(option)"
@@ -463,7 +520,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
               </div>
             </button>
           </div>
-          <div class="mt-4 grid grid-cols-[160px_1fr] items-center gap-x-3">
+          <div class="mt-4 grid grid-cols-1 items-center gap-2 sm:grid-cols-[160px_1fr] sm:gap-x-3">
             <span><span class="label block">{{ t.themes.font }}</span><span class="text-[12px] text-faint">{{ t.themes.fontHint }}</span></span>
             <SelectMenu
               :model-value="s.ui.font ?? ''"
@@ -481,7 +538,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
             <h3 class="section-title">{{ t.settings.customization }}</h3>
             <button class="btn h-7" @click="customization.refresh()"><RotateCcw :size="14" />{{ t.settings.rescanFolders }}</button>
           </div>
-          <div class="grid grid-cols-[160px_1fr_auto] items-center gap-x-3 gap-y-3">
+          <div class="grid grid-cols-1 items-center gap-x-3 gap-y-3 sm:grid-cols-[160px_1fr_auto]">
             <span class="label">{{ t.settings.catPack }}</span>
             <SelectMenu :model-value="s.ui.catPack ?? ''" :options="catOptions" :aria-label="t.settings.catPack" @update:model-value="store.setUi({ catPack: $event || null })" />
             <button class="btn h-8" @click="tasks.guard(() => openLauncherFolder('catpacks'))"><FolderOpen :size="14" />{{ t.settings.openFolder }}</button>
