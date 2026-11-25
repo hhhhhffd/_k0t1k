@@ -1,10 +1,11 @@
 //! Explicitly requested AI diagnostics. Credentials are held only in memory.
-#[path = "ai_google.rs"]
-pub(crate) mod google;
 use std::io::Read;
 use std::time::Duration;
 
-use k0t1k_core::ai::{ChatRequest, Message, ModelInfo, Provider, Role, SETTINGS_FILE, Sender};
+use crate::ai_openai::{self, Session};
+use k0t1k_core::ai::{
+    ChatRequest, Message, ModelInfo, Provider, Role, SETTINGS_FILE, Sender as Transport,
+};
 use k0t1k_core::mclogs::mask_secrets;
 use k0t1k_core::paths::Paths;
 use serde::{Deserialize, Serialize};
@@ -24,7 +25,6 @@ pub enum AiProvider {
     OpenAiCompatible,
     Claude,
     Gemini,
-    GeminiVertex,
 }
 
 impl AiProvider {
@@ -34,21 +34,43 @@ impl AiProvider {
             Self::OpenAiCompatible => Provider::OpenAiCompatible,
             Self::Claude => Provider::Claude,
             Self::Gemini => Provider::Gemini,
-            Self::GeminiVertex => Provider::GeminiVertex,
         }
     }
 
     fn gemini(self) -> bool {
-        matches!(self, Self::Gemini | Self::GeminiVertex)
+        self == Self::Gemini
     }
 }
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiConfig {
-    provider: AiProvider,
-    endpoint: String,
+    pub(crate) provider: AiProvider,
+    pub(crate) endpoint: String,
     model: String,
+}
+
+impl AiConfig {
+    fn destination(&self) -> &str {
+        if self.provider == AiProvider::Ollama
+            && (self.model.ends_with(":cloud") || self.model.ends_with("-cloud"))
+            && is_loopback(&self.endpoint)
+        {
+            "https://ollama.com/api/chat"
+        } else {
+            &self.endpoint
+        }
+    }
+}
+
+fn is_loopback(endpoint: &str) -> bool {
+    reqwest::Url::parse(endpoint).ok().is_some_and(|url| {
+        let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+        host == "localhost"
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 impl Default for AiConfig {
@@ -66,10 +88,11 @@ impl Default for AiConfig {
 pub struct AiSettings {
     provider: AiProvider,
     endpoint: String,
+    destination: String,
     model: String,
     has_key: bool,
-    google_connected: bool,
     configured: bool,
+    openai_connected: bool,
 }
 
 #[derive(Deserialize, Serialize, PartialEq, Eq)]
@@ -84,14 +107,14 @@ pub struct AiCrashPreview {
 
 #[derive(Default)]
 pub struct AiState {
-    config: AiConfig,
-    key: Option<String>,
-    google: Option<google::Session>,
-    google_cancel: Option<tokio::sync::watch::Sender<bool>>,
-    google_generation: u64,
+    pub(crate) config: AiConfig,
+    pub(crate) key: Option<String>,
+    pub(crate) openai: Option<Session>,
+    pub(crate) openai_cancel: Option<tokio::sync::watch::Sender<bool>>,
+    pub(crate) openai_generation: u64,
 }
 
-fn invalid(message: &'static str) -> AppError {
+pub(crate) fn invalid(message: &'static str) -> AppError {
     AppError::new(message)
 }
 
@@ -127,7 +150,7 @@ fn normalize(mut config: AiConfig) -> CommandResult<AiConfig> {
         return Err(invalid("AI endpoint exceeds size limit"));
     }
     // Sender performs the transport's full endpoint security checks without making a request.
-    Sender::new(
+    Transport::new(
         config.provider.transport(),
         endpoint.as_str(),
         Some("validation".into()),
@@ -138,7 +161,7 @@ fn normalize(mut config: AiConfig) -> CommandResult<AiConfig> {
     Ok(config)
 }
 
-/// Gemini keeps the route, project and origin when only the model segment changes.
+/// Gemini keeps the route and origin when only the model segment changes.
 fn same_credential_endpoint(provider: AiProvider, old: &str, new: &str) -> bool {
     fn model_base(url: &reqwest::Url) -> Option<&str> {
         let (base, action) = url.path().rsplit_once("/models/")?;
@@ -181,6 +204,32 @@ fn decode_endpoint(raw: &str) -> Vec<u8> {
     decoded
 }
 
+fn load_config(bytes: &[u8]) -> CommandResult<AiConfig> {
+    let mut value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| invalid("Invalid AI settings file"))?;
+    if value.get("provider").and_then(|provider| provider.as_str()) == Some("geminiVertex") {
+        let object = value
+            .as_object_mut()
+            .ok_or_else(|| invalid("Invalid AI settings file"))?;
+        let model = object
+            .get("model")
+            .and_then(|model| model.as_str())
+            .filter(|model| {
+                model.len() <= 256 && model.starts_with("gemini-") && valid_gemini_model_id(model)
+            })
+            .unwrap_or("")
+            .to_owned();
+        object.insert("provider".into(), "gemini".into());
+        object.insert(
+            "endpoint".into(),
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                .into(),
+        );
+        object.insert("model".into(), model.into());
+    }
+    normalize(serde_json::from_value(value).map_err(|_| invalid("Invalid AI settings file"))?)
+}
+
 impl AiState {
     pub fn load(paths: &Paths) -> CommandResult<Self> {
         let path = paths.root().join(SETTINGS_FILE);
@@ -193,10 +242,7 @@ impl AiState {
                 if bytes.len() > 8192 {
                     return Err(invalid("Invalid AI settings file"));
                 }
-                normalize(
-                    serde_json::from_slice(&bytes)
-                        .map_err(|_| invalid("Invalid AI settings file"))?,
-                )?
+                load_config(&bytes)?
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => AiConfig::default(),
             _ => return Err(invalid("Cannot read AI settings")),
@@ -207,28 +253,20 @@ impl AiState {
         })
     }
 
-    fn google_session(&self) -> Option<&google::Session> {
-        if self.config.provider != AiProvider::GeminiVertex
-            || !google::trusted_endpoint(&self.config.endpoint)
-        {
-            return None;
-        }
-        self.google
-            .as_ref()
-            .filter(|session| session.expires > std::time::Instant::now())
-    }
-
-    fn google_token(&self) -> Option<&str> {
-        self.google_session().map(|session| session.token.as_str())
-    }
-
     fn credential(&self) -> Option<&str> {
-        self.google_token().or(self.key.as_deref())
+        self.openai
+            .as_ref()
+            .filter(|session| {
+                session.expires > std::time::Instant::now()
+                    && ai_openai::trusted_endpoint(self.config.provider, &self.config.endpoint)
+            })
+            .map(|session| session.token.access_token.as_str())
+            .or(self.key.as_deref())
     }
 
-    fn cancel_google_login(&mut self) {
-        self.google_generation = self.google_generation.wrapping_add(1);
-        if let Some(cancel) = self.google_cancel.take() {
+    pub(crate) fn cancel_openai_login(&mut self) {
+        self.openai_generation = self.openai_generation.wrapping_add(1);
+        if let Some(cancel) = self.openai_cancel.take() {
             let _ = cancel.send(true);
         }
     }
@@ -240,30 +278,28 @@ impl AiState {
             && (!config.provider.gemini()
                 || (config.endpoint.ends_with(":generateContent")
                     && !config.endpoint.to_ascii_lowercase().contains("%7bmodel%7d")))
-            && (config.provider != AiProvider::GeminiVertex
-                || (!config
-                    .endpoint
-                    .contains("location-aiplatform.googleapis.com")
-                    && !config.endpoint.contains("/projects/PROJECT/")
-                    && !config.endpoint.contains("/locations/LOCATION/")))
     }
 
-    fn settings(&self) -> AiSettings {
+    pub(crate) fn settings(&self) -> AiSettings {
         AiSettings {
             provider: self.config.provider,
             endpoint: self.config.endpoint.clone(),
+            destination: self.config.destination().to_owned(),
             model: self.config.model.clone(),
             has_key: self.key.is_some(),
-            google_connected: self.google_token().is_some(),
             configured: self.configured(),
+            openai_connected: self.openai.as_ref().is_some_and(|session| {
+                session.expires > std::time::Instant::now()
+                    && ai_openai::trusted_endpoint(self.config.provider, &self.config.endpoint)
+            }),
         }
     }
 
-    fn transport(&self, timeout: Duration) -> CommandResult<Sender> {
-        Sender::new(
+    fn transport(&self, timeout: Duration) -> CommandResult<Transport> {
+        Transport::new(
             self.config.provider.transport(),
             &self.config.endpoint,
-            self.credential().map(str::to_owned),
+            self.key.clone(),
             timeout,
         )
         .map_err(|error| AppError::new(error.to_string()))
@@ -273,11 +309,24 @@ impl AiState {
         if !self.configured() {
             return Err(invalid("AI provider is not configured"));
         }
-        Ok((
-            self.transport(Duration::from_secs(90))?,
-            self.config.model.clone(),
-        ))
+        let sender = if let Some(session) = self.openai.as_ref().filter(|session| {
+            session.expires > std::time::Instant::now()
+                && ai_openai::trusted_endpoint(self.config.provider, &self.config.endpoint)
+        }) {
+            Sender::OpenAi(session.token.clone())
+        } else {
+            Sender::Direct(self.transport(Duration::from_secs(90))?)
+        };
+        Ok((sender, self.config.model.clone()))
     }
+}
+
+pub(crate) fn ollama_endpoint(state: &AppState) -> CommandResult<String> {
+    let ai = state.ai.lock().unwrap_or_else(|error| error.into_inner());
+    if ai.config.provider != AiProvider::Ollama {
+        return Err(invalid("Select Ollama before connecting an Ollama account"));
+    }
+    Ok(ai.config.endpoint.clone())
 }
 
 #[tauri::command]
@@ -291,29 +340,30 @@ pub fn get_ai_settings(state: State<'_, AppState>) -> AiSettings {
 
 #[tauri::command]
 pub async fn list_ai_models(state: State<'_, AppState>) -> CommandResult<Vec<ModelInfo>> {
-    let (sender, google) = {
+    let sender = {
         let ai = state.ai.lock().unwrap_or_else(|error| error.into_inner());
-        let google = ai
-            .google_session()
-            .map(|session| (session.active.subscribe(), session.expires));
-        (ai.transport(Duration::from_secs(20))?, google)
-    };
-    let lookup = async {
-        tokio::time::timeout(Duration::from_secs(25), sender.list_models())
-            .await
-            .map_err(|_| invalid("Model list request timed out"))?
-            .map_err(|error| AppError::new(error.to_string()))
-    };
-    if let Some((mut active, expires)) = google {
-        tokio::select! {
-            biased;
-            _ = active.changed() => Err(invalid("Google session ended")),
-            _ = tokio::time::sleep_until(expires.into()) => Err(invalid("Google session expired; sign in again")),
-            result = lookup => result,
+        if let Some(session) = ai.openai.as_ref().filter(|session| {
+            session.expires > std::time::Instant::now()
+                && ai_openai::trusted_endpoint(ai.config.provider, &ai.config.endpoint)
+        }) {
+            Sender::OpenAi(session.token.clone())
+        } else {
+            Sender::Direct(ai.transport(Duration::from_secs(20))?)
         }
-    } else {
-        lookup.await
-    }
+    };
+    tokio::time::timeout(Duration::from_secs(25), async {
+        match sender {
+            Sender::Direct(sender) => sender
+                .list_models()
+                .await
+                .map_err(|error| AppError::new(error.to_string())),
+            Sender::OpenAi(token) => k0t1k_core::ai::openai_oauth::list_models(&token)
+                .await
+                .map_err(AppError::new),
+        }
+    })
+    .await
+    .map_err(|_| invalid("Model list request timed out"))?
 }
 
 #[tauri::command]
@@ -322,7 +372,7 @@ pub fn save_ai_settings(
     settings: AiConfig,
     api_key: Option<String>,
 ) -> CommandResult<AiSettings> {
-    let settings = normalize(settings)?;
+    let mut settings = normalize(settings)?;
     let api_key = api_key.map(|key| key.trim().to_owned());
     if api_key
         .as_ref()
@@ -331,11 +381,17 @@ pub fn save_ai_settings(
         return Err(invalid("Invalid API key"));
     }
     let mut ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
+    ai.cancel_openai_login();
+    if api_key.as_ref().is_some_and(|key| !key.is_empty())
+        && ai_openai::trusted_endpoint(settings.provider, &settings.endpoint)
+    {
+        settings.endpoint = ai_openai::CHAT_ENDPOINT.into();
+    }
     let decoded = decode_endpoint(&settings.endpoint);
     if api_key
         .iter()
         .chain(ai.key.iter())
-        .chain(ai.google.iter().map(|session| &session.token))
+        .chain(ai.openai.iter().map(|session| &session.token.access_token))
         .filter(|key| !key.is_empty())
         .any(|key| {
             settings.model.contains(key)
@@ -351,24 +407,22 @@ pub fn save_ai_settings(
         && same_credential_endpoint(settings.provider, &ai.config.endpoint, &settings.endpoint);
     k0t1k_core::ai::write_settings(&state.paths, &settings)
         .map_err(|_| invalid("Cannot save AI settings"))?;
-    if ai.config.provider != settings.provider
-        || ai.config.endpoint != settings.endpoint
-        || ai.config.model != settings.model
-        || api_key.is_some()
-    {
-        ai.cancel_google_login();
-    }
-    if !same_binding || !google::trusted_endpoint(&settings.endpoint) {
-        ai.google = None;
-    }
     ai.key = match api_key {
         Some(key) if key.is_empty() => None,
         Some(key) => Some(key),
         None if same_binding => ai.key.take(),
         None => None,
     };
+    if !same_binding || ai.key.is_some() {
+        ai.openai = None;
+    }
     ai.config = settings;
     Ok(ai.settings())
+}
+
+enum Sender {
+    Direct(Transport),
+    OpenAi(std::sync::Arc<k0t1k_core::ai::openai_oauth::AccessToken>),
 }
 
 async fn send(
@@ -377,14 +431,20 @@ async fn send(
     messages: &[Message],
     max_tokens: u32,
 ) -> CommandResult<String> {
-    let answer = sender
-        .send(&ChatRequest {
-            model: &model,
-            messages,
-            max_tokens,
-        })
-        .await
-        .map_err(|error| AppError::new(error.to_string()))?;
+    let request = ChatRequest {
+        model: &model,
+        messages,
+        max_tokens,
+    };
+    let answer = match sender {
+        Sender::Direct(sender) => sender
+            .send(&request)
+            .await
+            .map_err(|error| AppError::new(error.to_string()))?,
+        Sender::OpenAi(token) => k0t1k_core::ai::openai_oauth::send(&token, &request)
+            .await
+            .map_err(|_| invalid("OpenAI account request failed"))?,
+    };
     if answer.len() > MAX_ANSWER {
         return Err(invalid("AI response exceeds size limit"));
     }
@@ -394,27 +454,22 @@ async fn send(
 pub(crate) async fn ask_with_destination(
     state: &AppState,
     destination: &str,
+    approved_model: &str,
     messages: &[Message],
     max_tokens: u32,
 ) -> CommandResult<String> {
-    let (sender, model, key, google_token) = {
+    let (sender, model, key) = {
         let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
-        if ai.config.endpoint != destination {
-            return Err(invalid("AI destination changed; reopen the search form"));
+        if ai.config.destination() != destination || ai.config.model != approved_model {
+            return Err(invalid(
+                "AI destination or model changed; reopen the search form",
+            ));
         }
         let (sender, model) = ai.sender()?;
-        (
-            sender,
-            model,
-            ai.key.clone(),
-            ai.google.as_ref().map(|session| session.token.clone()),
-        )
+        (sender, model, ai.credential().map(str::to_owned))
     };
     let answer = send(sender, model, messages, max_tokens).await?;
-    Ok(mask_key(
-        mask_key(answer, key.as_deref()),
-        google_token.as_deref(),
-    ))
+    Ok(mask_key(answer, key.as_deref()))
 }
 
 #[tauri::command]
@@ -492,27 +547,15 @@ fn preview(
     }
     let config = &ai.config;
     let exit = exit_code.map_or_else(|| "signal".to_owned(), |code| code.to_string());
-    let endpoint =
-        reqwest::Url::parse(&config.endpoint).map_err(|_| invalid("Invalid AI endpoint"))?;
-    let host = endpoint
-        .host_str()
-        .unwrap_or_default()
-        .trim_matches(['[', ']']);
-    let local = host == "localhost"
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+    let destination = config.destination();
     Ok(AiCrashPreview {
-        destination: config.endpoint.clone(),
+        destination: destination.to_owned(),
         provider: config.provider,
         model: config.model.clone(),
-        local,
+        local: is_loopback(destination),
         text: format!(
             "Exit status: {exit}\n\n{}",
-            mask_key(
-                redact(lines, secrets, ai.key.as_deref()),
-                ai.google.as_ref().map(|session| session.token.as_str())
-            )
+            redact(lines, secrets, ai.credential())
         ),
     })
 }
@@ -544,18 +587,13 @@ pub async fn analyze_ai_crash(
     let (exit, lines, secrets) = state
         .ai_crash_material(session_id, MAX_LOG)
         .ok_or_else(|| invalid("The crash session is gone"))?;
-    let (sender, model, key, google_token) = {
+    let (sender, model, key) = {
         let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
         if self::preview(&ai, exit, &lines, &secrets)? != preview {
             return Err(invalid("AI preview changed; review it again"));
         }
         let (sender, model) = ai.sender()?;
-        (
-            sender,
-            model,
-            ai.key.clone(),
-            ai.google.as_ref().map(|session| session.token.clone()),
-        )
+        (sender, model, ai.credential().map(str::to_owned))
     };
     let messages = [
         Message {
@@ -570,15 +608,45 @@ pub async fn analyze_ai_crash(
         },
     ];
     let answer = send(sender, model, &messages, 1024).await?;
-    Ok(mask_key(
-        mask_key(mask_secrets(&answer, &secrets), key.as_deref()),
-        google_token.as_deref(),
-    ))
+    Ok(mask_key(mask_secrets(&answer, &secrets), key.as_deref()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_vertex_settings_without_reusing_endpoint_or_credentials() {
+        let config = load_config(br#"{"provider":"geminiVertex","endpoint":"https://us-aiplatform.googleapis.com/v1/projects/private","model":"gemini-2.0-flash"}"#).unwrap();
+        assert!(config.provider == AiProvider::Gemini);
+        assert_eq!(config.model, "gemini-2.0-flash");
+        assert_eq!(
+            config.endpoint,
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent"
+        );
+        let state = AiState {
+            config,
+            ..Default::default()
+        };
+        assert!(!state.configured());
+        assert!(state.credential().is_none());
+        let config = load_config(br#"{"provider":"geminiVertex","endpoint":"https://example.com/secret","model":"../../secret"}"#).unwrap();
+        assert!(config.model.is_empty());
+        assert!(
+            config
+                .endpoint
+                .starts_with("https://generativelanguage.googleapis.com/")
+        );
+        assert!(
+            load_config(
+                br#"{"provider":"geminiVertex","endpoint":"x","model":"gemini-test","secret":"x"}"#
+            )
+            .is_err()
+        );
+        let normal = load_config(br#"{"provider":"ollama","endpoint":"http://127.0.0.1:11434/api/chat","model":"local"}"#).unwrap();
+        assert!(normal.provider == AiProvider::Ollama);
+        assert_eq!(normal.model, "local");
+    }
 
     #[test]
     fn endpoint_validation_and_templates() {
@@ -639,6 +707,21 @@ mod tests {
             old,
             &config.endpoint
         ));
+    }
+
+    #[test]
+    fn cloud_models_do_not_show_loopback_as_the_destination() {
+        let ai = AiState {
+            config: AiConfig {
+                model: "fixture:variant:cloud".into(),
+                ..AiConfig::default()
+            },
+            ..AiState::default()
+        };
+        let prepared = preview(&ai, Some(1), "fixture", &[]).unwrap();
+        assert_eq!(prepared.destination, "https://ollama.com/api/chat");
+        assert!(!prepared.local);
+        assert_eq!(ai.settings().destination, prepared.destination);
     }
 
     #[test]

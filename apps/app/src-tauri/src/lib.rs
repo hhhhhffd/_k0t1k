@@ -2,6 +2,8 @@ mod accounts;
 mod ai;
 mod ai_catalog;
 mod ai_modpack;
+mod ai_ollama;
+mod ai_openai;
 mod clients;
 mod cmdline;
 mod content;
@@ -102,12 +104,15 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ai_openai::ai_openai_login,
+            ai_openai::cancel_ai_openai_login,
+            ai_openai::disconnect_ai_openai,
             ai::get_ai_settings,
             ai::save_ai_settings,
             ai::list_ai_models,
-            ai::google::ai_google_login,
-            ai::google::cancel_ai_google_login,
-            ai::google::disconnect_ai_google,
+            ai_ollama::ai_ollama_cloud_status,
+            ai_ollama::ai_ollama_cloud_login,
+            ai_ollama::list_ai_ollama_cloud_models,
             ai::ai_test_connection,
             ai::prepare_ai_crash,
             ai::analyze_ai_crash,

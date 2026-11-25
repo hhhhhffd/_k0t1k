@@ -19,6 +19,7 @@ uuid = { version = "1", features = ["v3", "v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 dirs = "7"
 sha2 = "0.11"
+ring = "0.17"
 md-5 = "0.11"
 toml = "1"
 flate2 = "1"

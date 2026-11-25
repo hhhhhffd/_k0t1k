@@ -600,16 +600,19 @@ export async function onDragDrop(cb: (event: DragDropEvent) => void): Promise<Un
   return backend.dragDrop(cb)
 }
 
-export const planAiModpack = (destination: string, phrase: string, minecraftVersion: string, loader: 'fabric' | 'quilt' | 'forge' | 'neoforge') =>
-  call<AiModpackPlan>('plan_ai_modpack', { destination, phrase, minecraftVersion, loader })
+export const planAiModpack = (destination: string, model: string, phrase: string, minecraftVersion: string, loader: 'fabric' | 'quilt' | 'forge' | 'neoforge') =>
+  call<AiModpackPlan>('plan_ai_modpack', { destination, model, phrase, minecraftVersion, loader })
 export const getAiSettings = () => call<AiSettings>('get_ai_settings')
 export const listAiModels = () => call<AiModelInfo[]>('list_ai_models')
-export const aiGoogleLogin = (clientId: string, clientSecret: string | null) => call<AiSettings>('ai_google_login', { clientId, clientSecret })
-export const cancelAiGoogleLogin = () => call<void>('cancel_ai_google_login')
-export const disconnectAiGoogle = () => call<AiSettings>('disconnect_ai_google')
+export const aiOpenaiLogin = () => call<AiSettings>('ai_openai_login')
+export const cancelAiOpenaiLogin = () => call<void>('cancel_ai_openai_login')
+export const disconnectAiOpenai = () => call<AiSettings>('disconnect_ai_openai')
+export const aiOllamaCloudStatus = () => call<boolean>('ai_ollama_cloud_status')
+export const aiOllamaCloudLogin = () => call<void>('ai_ollama_cloud_login')
+export const listAiOllamaCloudModels = () => call<AiModelInfo[]>('list_ai_ollama_cloud_models')
 export const saveAiSettings = (settings: Pick<AiSettings, 'provider' | 'endpoint' | 'model'>, apiKey: string | null) => call<AiSettings>('save_ai_settings', { settings, apiKey })
 export const aiTestConnection = () => call<void>('ai_test_connection')
 export const prepareAiCrash = (sessionId: SessionId) => call<AiCrashPreview>('prepare_ai_crash', { sessionId })
 export const analyzeAiCrash = (sessionId: SessionId, preview: AiCrashPreview, language: 'ru' | 'en') => call<string>('analyze_ai_crash', { sessionId, preview, language })
-export const aiCatalogQuery = (destination: string, phrase: string, kind: ResourceKind) =>
-  call<string>('ai_catalog_query', { destination, phrase, kind })
+export const aiCatalogQuery = (destination: string, model: string, phrase: string, kind: ResourceKind) =>
+  call<string>('ai_catalog_query', { destination, model, phrase, kind })

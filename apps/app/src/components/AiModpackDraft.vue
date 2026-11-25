@@ -45,7 +45,7 @@ async function search() {
   selected.value = []
   try {
     const loader = props.loader === 'neoForge' ? 'neoforge' : props.loader
-    const result = await planAiModpack(settings.value.endpoint, phrase.value.trim(), props.minecraftVersion, loader)
+    const result = await planAiModpack(settings.value.destination, settings.value.model, phrase.value.trim(), props.minecraftVersion, loader)
     if (current !== revision) return
     plan.value = result
     selected.value = [...result.mods]
@@ -68,7 +68,7 @@ function toggle(mod: AiModpackMod, checked: boolean) {
     <p v-if="!ready" class="text-muted">{{ t.aiPack.choose }}</p>
     <p v-if="loading" class="text-muted" role="status">{{ t.common.loading }}</p>
     <template v-else-if="settings?.configured">
-      <p class="break-all text-muted">{{ t.aiPack.destination }}: {{ settings.endpoint }}</p>
+      <p class="break-all text-muted">{{ t.aiPack.destination }}: {{ settings.destination }} · {{ settings.model }}</p>
       <button class="btn self-start" :disabled="!ready || !phrase.trim() || searching" @click="search"><LoaderCircle v-if="searching" :size="14" class="motion-safe:animate-spin" aria-hidden="true" />{{ searching ? t.common.loading : t.aiPack.send }}</button>
     </template>
     <template v-else>

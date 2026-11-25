@@ -6,6 +6,7 @@
 
 pub mod google_oauth;
 mod models;
+pub mod openai_oauth;
 pub use models::ModelInfo;
 
 use std::time::Duration;
@@ -16,6 +17,19 @@ use thiserror::Error;
 
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 pub const SETTINGS_FILE: &str = "k0t1k-ai.json";
+pub const OPENAI_IDENTITY_FILE: &str = "k0t1k-ai-openai.json";
+
+pub fn create_openai_host_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Persist a registration identifier, never the account's OAuth tokens.
+pub fn write_openai_identity<T: Serialize>(
+    paths: &crate::paths::Paths,
+    identity: &T,
+) -> crate::error::Result<()> {
+    crate::settings::write_json_atomic(&paths.root().join(OPENAI_IDENTITY_FILE), identity)
+}
 
 /// Atomically persist non-secret AI settings using the shared settings writer.
 pub fn write_settings<T: Serialize>(
@@ -35,9 +49,6 @@ pub enum Provider {
     Claude,
     /// `/v1beta/models/{model}:generateContent` with a Gemini API key.
     Gemini,
-    /// `https://aiplatform.googleapis.com/v1/projects/{project}/locations/{location}/publishers/google/models/{model}:generateContent`
-    /// with a Google OAuth access token as bearer.
-    GeminiVertex,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
@@ -154,9 +165,7 @@ impl Sender {
     fn auth(&self, mut builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         if let Some(key) = &self.api_key {
             builder = match self.provider {
-                Provider::Ollama | Provider::OpenAiCompatible | Provider::GeminiVertex => {
-                    builder.bearer_auth(key)
-                }
+                Provider::Ollama | Provider::OpenAiCompatible => builder.bearer_auth(key),
                 Provider::Claude => builder.header("x-api-key", key),
                 Provider::Gemini => builder.header("x-goog-api-key", key),
             };
@@ -220,7 +229,7 @@ fn request_body(provider: Provider, request: &ChatRequest<'_>) -> Result<Value, 
             }
             body
         }
-        Provider::Gemini | Provider::GeminiVertex => {
+        Provider::Gemini => {
             let contents: Vec<Value> = conversation
                 .iter()
                 .map(|m| {
@@ -254,11 +263,9 @@ fn response_text(provider: Provider, value: &Value) -> Result<String, ChatError>
                 .then(|| part.get("text")?.as_str())
                 .flatten()
         }),
-        Provider::Gemini | Provider::GeminiVertex => {
-            text_parts(value.pointer("/candidates/0/content/parts"), |part| {
-                part.get("text")?.as_str()
-            })
-        }
+        Provider::Gemini => text_parts(value.pointer("/candidates/0/content/parts"), |part| {
+            part.get("text")?.as_str()
+        }),
     };
     text.filter(|s| !s.is_empty())
         .ok_or(ChatError::InvalidResponse)
@@ -311,10 +318,6 @@ mod tests {
         let gemini = request_body(Provider::Gemini, &request).unwrap();
         assert_eq!(gemini["systemInstruction"]["parts"][0]["text"], "rules");
         assert_eq!(gemini["contents"][1]["role"], "model");
-        assert_eq!(
-            request_body(Provider::GeminiVertex, &request).unwrap(),
-            gemini
-        );
         for (provider, response) in [
             (Provider::Ollama, json!({"message":{"content":"answer"}})),
             (
@@ -327,10 +330,6 @@ mod tests {
             ),
             (
                 Provider::Gemini,
-                json!({"candidates":[{"content":{"parts":[{"text":"answer"}]}}]}),
-            ),
-            (
-                Provider::GeminiVertex,
                 json!({"candidates":[{"content":{"parts":[{"text":"answer"}]}}]}),
             ),
         ] {

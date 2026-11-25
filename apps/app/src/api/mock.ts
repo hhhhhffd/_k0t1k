@@ -611,9 +611,12 @@ function exportEntries(inst: Instance, dir: string): ExportEntry[] {
     .sort((x, y) => Number(y.isDir) - Number(x.isDir) || x.name.localeCompare(y.name))
 }
 
-let aiSettings: AiSettings = { provider: 'ollama', endpoint: 'http://127.0.0.1:11434/api/chat', model: '', hasKey: false, configured: false, googleConnected: false }
-let aiGoogleAttempt = 0
-const aiBinding = (provider: AiProvider, endpoint: string) => provider === 'gemini' || provider === 'geminiVertex'
+let aiSettings: Omit<AiSettings, 'destination'> = { provider: 'ollama', endpoint: 'http://127.0.0.1:11434/api/chat', model: '', hasKey: false, configured: false, openaiConnected: false }
+const aiDestination = () => aiSettings.provider === 'ollama' && /(?:[:\-]cloud)$/.test(aiSettings.model) ? 'https://ollama.com/api/chat' : aiSettings.endpoint
+const aiSettingsView = (): AiSettings => clone({ ...aiSettings, destination: aiDestination() })
+let aiOpenaiAttempt = 0
+let ollamaCloudConnected = false
+const aiBinding = (provider: AiProvider, endpoint: string) => provider === 'gemini'
   ? endpoint.replace(/\/models\/[^/]+:generateContent$/, '/models/{model}:generateContent') : endpoint
 
 // ---- command table ----
@@ -621,15 +624,14 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
   await sleep(60)
   const a: Args = input instanceof Uint8Array ? {} : input
   switch (cmd) {
-    case 'get_ai_settings': return clone(aiSettings)
+    case 'get_ai_settings': return aiSettingsView()
     case 'list_ai_models': {
-      if (aiSettings.provider !== 'ollama' && !aiSettings.hasKey && !aiSettings.googleConnected) throw new Error('AI credentials are not configured')
+      if (aiSettings.provider !== 'ollama' && !aiSettings.hasKey && !aiSettings.openaiConnected) throw new Error('AI credentials are not configured')
       const models = {
         ollama: [{ id: 'mock-local', displayName: 'Local model' }],
         openAiCompatible: [{ id: 'mock-openai', displayName: 'OpenAI model' }],
         claude: [{ id: 'mock-claude', displayName: 'Claude model' }],
         gemini: [{ id: 'gemini-mock', displayName: 'Gemini model' }],
-        geminiVertex: [{ id: 'gemini-vertex-mock', displayName: 'Vertex model' }],
       }
       return clone(models[aiSettings.provider])
     }
@@ -637,36 +639,43 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       const next = a.settings as Pick<AiSettings, 'provider' | 'endpoint' | 'model'>
       const sameBinding = next.provider === aiSettings.provider && aiBinding(next.provider, next.endpoint) === aiBinding(aiSettings.provider, aiSettings.endpoint)
       const hasKey = typeof a.apiKey === 'string' ? a.apiKey.length > 0 : sameBinding && aiSettings.hasKey
-      const googleConnected = sameBinding && aiSettings.googleConnected
-      if (!sameBinding) aiGoogleAttempt++
-      aiSettings = { ...next, hasKey, googleConnected, configured: !!next.model.trim() && (next.provider === 'ollama' || hasKey || googleConnected) }
-      return clone(aiSettings)
+      const openaiConnected = sameBinding && !hasKey && aiSettings.openaiConnected
+      if (!sameBinding || hasKey) aiOpenaiAttempt++
+      aiSettings = { ...next, hasKey, openaiConnected, configured: !!next.model.trim() && (next.provider === 'ollama' || hasKey || openaiConnected) }
+      return aiSettingsView()
     }
-    case 'ai_google_login': {
-      if (aiSettings.provider !== 'geminiVertex' || typeof a.clientId !== 'string' || !a.clientId.endsWith('.apps.googleusercontent.com')) throw new Error('Invalid Vertex connection or Desktop client ID')
-      const attempt = ++aiGoogleAttempt
+    case 'ai_openai_login': {
+      if (aiSettings.provider !== 'openAiCompatible') throw new Error('Choose OpenAI first')
+      const attempt = ++aiOpenaiAttempt
       await sleep(400)
-      if (attempt !== aiGoogleAttempt) throw new Error('Google sign-in cancelled')
-      aiSettings = { ...aiSettings, googleConnected: true, configured: !!aiSettings.model.trim() }
-      return clone(aiSettings)
+      if (attempt !== aiOpenaiAttempt) throw new Error('OpenAI sign-in cancelled')
+      aiSettings = { ...aiSettings, endpoint: 'https://api.openai.com/v1/responses', hasKey: false, openaiConnected: true, configured: !!aiSettings.model.trim() }
+      return aiSettingsView()
     }
-    case 'cancel_ai_google_login': aiGoogleAttempt++; return undefined
-    case 'disconnect_ai_google':
-      aiGoogleAttempt++
-      aiSettings = { ...aiSettings, googleConnected: false, configured: !!aiSettings.model.trim() && aiSettings.hasKey }
-      return clone(aiSettings)
+    case 'cancel_ai_openai_login': aiOpenaiAttempt++; return undefined
+    case 'disconnect_ai_openai':
+      aiOpenaiAttempt++
+      aiSettings = { ...aiSettings, endpoint: 'https://api.openai.com/v1/chat/completions', openaiConnected: false, configured: !!aiSettings.model.trim() && aiSettings.hasKey }
+      return aiSettingsView()
+    case 'ai_ollama_cloud_status': return ollamaCloudConnected
+    case 'ai_ollama_cloud_login':
+      ollamaCloudConnected = true
+      return undefined
+    case 'list_ai_ollama_cloud_models':
+      if (!ollamaCloudConnected) throw new Error('Sign in to Ollama first')
+      return [{ id: 'mock-remote:cloud', displayName: 'Cloud model' }]
     case 'ai_test_connection':
       if (!aiSettings.configured) throw new Error('AI is not configured')
       return undefined
     case 'prepare_ai_crash':
       if (!aiSettings.configured) throw new Error('AI is not configured')
-      return { destination: aiSettings.endpoint, provider: aiSettings.provider, model: aiSettings.model, local: aiSettings.provider === 'ollama', text: `Mock crash log for session ${String(a.sessionId)}` } satisfies AiCrashPreview
+      return { destination: aiDestination(), provider: aiSettings.provider, model: aiSettings.model, local: aiSettings.provider === 'ollama' && aiDestination() === aiSettings.endpoint, text: `Mock crash log for session ${String(a.sessionId)}` } satisfies AiCrashPreview
     case 'analyze_ai_crash': return a.language === 'ru' ? 'Пример анализа: проверьте журнал и установленные моды.' : 'Example diagnosis: check the log and installed mods.'
     case 'plan_ai_modpack':
-      if (!aiSettings.configured || a.destination !== aiSettings.endpoint) throw new Error('AI settings changed')
+      if (!aiSettings.configured || a.destination !== aiDestination() || a.model !== aiSettings.model) throw new Error('AI settings changed')
       return { mods: [{ projectId: 'mr-sodium', title: 'Sodium', slug: 'sodium', versionId: 'mr-sodium-v0', versionName: '1.4.2' }], unavailable: ['Example unavailable mod'] }
     case 'ai_catalog_query':
-      if (!aiSettings.configured || a.destination !== aiSettings.endpoint) throw new Error('AI settings changed')
+      if (!aiSettings.configured || a.destination !== aiDestination() || a.model !== aiSettings.model) throw new Error('AI settings changed')
       return a.kind === 'modpack' ? 'All the Mods' : 'Sodium'
     case 'list_instances': return clone({ instances, errors: [] })
     case 'create_instance': {

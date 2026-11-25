@@ -36,7 +36,7 @@ async function search() {
   searching.value = true
   error.value = ''
   try {
-    emit('query', await aiCatalogQuery(settings.value.endpoint, phrase.value.trim(), props.kind))
+    emit('query', await aiCatalogQuery(settings.value.destination, settings.value.model, phrase.value.trim(), props.kind))
     phrase.value = ''
     opened.value = false
   } catch (cause) {
@@ -61,7 +61,7 @@ async function search() {
         </label>
         <div class="flex flex-wrap items-center gap-2">
           <button type="submit" class="btn" :disabled="searching || !phrase.trim()">{{ searching ? t.common.loading : t.aiCatalog.search }}</button>
-          <span class="min-w-0 flex-1 break-all text-[12px] text-muted">{{ t.aiCatalog.destination }}: {{ settings.endpoint }}</span>
+          <span class="min-w-0 flex-1 break-all text-[12px] text-muted">{{ t.aiCatalog.destination }}: {{ settings.destination }} · {{ settings.model }}</span>
         </div>
       </template>
       <p v-else-if="!error" class="text-[12px] text-muted">{{ t.aiCatalog.configure }}</p>

@@ -3568,6 +3568,7 @@ dependencies = [
  "junction",
  "md-5 0.11.0",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha1",

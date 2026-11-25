@@ -56,6 +56,7 @@ fn candidates(answer: &str) -> CommandResult<Vec<String>> {
 pub async fn plan_ai_modpack(
     state: State<'_, AppState>,
     destination: String,
+    model: String,
     phrase: String,
     minecraft_version: String,
     loader: String,
@@ -88,7 +89,8 @@ pub async fn plan_ai_modpack(
             content: format!("Minecraft version: {minecraft_version}\nLoader: {}\nRequest: {phrase}", loader.modrinth_id()),
         },
     ];
-    let answer = crate::ai::ask_with_destination(&state, &destination, &messages, 512).await?;
+    let answer =
+        crate::ai::ask_with_destination(&state, &destination, &model, &messages, 512).await?;
     let slugs = candidates(&answer)?;
     let projects = state.clients.modrinth.projects(&slugs).await?;
     let mut plan = ModpackPlan {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { open } from '@tauri-apps/plugin-dialog'
-import { AppWindow, Bug, Check, Download, Coffee, ExternalLink, FolderOpen, FolderSync, HardDrive, Info, Link, MemoryStick, Palette, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, Trash2, Zap } from '@lucide/vue'
+import { AppWindow, BrainCircuit, Bug, Check, Download, Coffee, ExternalLink, FolderOpen, FolderSync, HardDrive, Info, Link, MemoryStick, Palette, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, Trash2, Zap } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { clearOverlayHistory, clearProxyAuth, createShortcuts, deleteManagedJava, getSystemInfo, getUninstallPlan, isTauri, listManagedJava, listManagedJavaUsage, openDataDir, openLauncherFolder, openSharedFolder, proxyAuthStatus, saveProxyAuth, setDataDir, uninstall } from '../api/commands'
@@ -63,7 +63,7 @@ const sectionIcons = {
   window: AppWindow,
   commands: Terminal,
   network: Link,
-  ai: Zap,
+  ai: BrainCircuit,
   behavior: Zap,
   sharedFolders: FolderSync,
   appearance: Palette,

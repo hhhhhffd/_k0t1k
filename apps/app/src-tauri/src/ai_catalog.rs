@@ -25,6 +25,7 @@ fn keywords(text: &str) -> CommandResult<String> {
 pub async fn ai_catalog_query(
     state: State<'_, AppState>,
     destination: String,
+    model: String,
     phrase: String,
     kind: ResourceKind,
 ) -> CommandResult<String> {
@@ -52,7 +53,8 @@ pub async fn ai_catalog_query(
             content: phrase.to_owned(),
         },
     ];
-    let result = crate::ai::ask_with_destination(&state, &destination, &messages, 64).await?;
+    let result =
+        crate::ai::ask_with_destination(&state, &destination, &model, &messages, 64).await?;
     keywords(&result)
 }
 

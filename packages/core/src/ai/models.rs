@@ -28,19 +28,10 @@ impl Sender {
         let mut token: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let mut request = self.client.get(url.clone());
-            if self.provider == Provider::GeminiVertex {
-                // Publisher models have no resource project in their URL, so pass the saved quota project.
-                let project = self
-                    .endpoint
-                    .path_segments()
-                    .and_then(|mut parts| parts.nth(2))
-                    .ok_or(ChatError::Configuration("Vertex project required"))?;
-                request = request.header("x-goog-user-project", project);
-            }
             if let Some(token) = &token {
                 let parameter = match self.provider {
                     Provider::Claude => "after_id",
-                    Provider::Gemini | Provider::GeminiVertex => "pageToken",
+                    Provider::Gemini => "pageToken",
                     _ => return Err(ChatError::InvalidResponse),
                 };
                 request = request.query(&[(parameter, token)]);
@@ -79,7 +70,6 @@ fn listing_url(provider: Provider, endpoint: &reqwest::Url) -> Result<reqwest::U
             (model.ends_with(":generateContent") && !model.contains('/'))
                 .then(|| format!("{base}/models"))
         }),
-        Provider::GeminiVertex => vertex_publisher_route(endpoint),
     }
     .ok_or(ChatError::Configuration(
         "unrecognized model listing endpoint",
@@ -87,37 +77,6 @@ fn listing_url(provider: Provider, endpoint: &reqwest::Url) -> Result<reqwest::U
     let mut url = endpoint.clone();
     url.set_path(&listing);
     Ok(url)
-}
-
-fn vertex_publisher_route(endpoint: &reqwest::Url) -> Option<String> {
-    // Model Garden is a publisher resource, not an endpoint under projects/{project}.
-    let parts: Vec<_> = endpoint.path_segments()?.collect();
-    let [
-        "v1",
-        "projects",
-        project,
-        "locations",
-        location,
-        "publishers",
-        "google",
-        "models",
-        action,
-    ] = parts.as_slice()
-    else {
-        return None;
-    };
-    let host = if *location == "global" {
-        "aiplatform.googleapis.com".to_owned()
-    } else {
-        format!("{location}-aiplatform.googleapis.com")
-    };
-    (endpoint.scheme() == "https"
-        && endpoint.port_or_known_default() == Some(443)
-        && endpoint.host_str() == Some(host.as_str())
-        && !project.is_empty()
-        && !location.is_empty()
-        && action.ends_with(":generateContent"))
-    .then(|| "/v1beta1/publishers/google/models".to_owned())
 }
 
 fn safe_field<'a>(value: &'a str, key: Option<&str>) -> Result<&'a str, ChatError> {
@@ -141,18 +100,12 @@ fn parse_page(
     let field = match provider {
         Provider::OpenAiCompatible | Provider::Claude => "data",
         Provider::Ollama | Provider::Gemini => "models",
-        Provider::GeminiVertex => "publisherModels",
     };
     // Google repeated fields and Ollama may omit the array when the catalog is empty.
     let empty = Vec::new();
     let entries = match value.get(field) {
         Some(value) => value.as_array().ok_or(ChatError::InvalidResponse)?,
-        None if value.is_object()
-            && matches!(
-                provider,
-                Provider::Gemini | Provider::GeminiVertex | Provider::Ollama
-            ) =>
-        {
+        None if value.is_object() && matches!(provider, Provider::Gemini | Provider::Ollama) => {
             &empty
         }
         None => return Err(ChatError::InvalidResponse),
@@ -184,10 +137,7 @@ fn parse_page(
                 continue;
             }
         }
-        let id_field = if matches!(
-            provider,
-            Provider::Ollama | Provider::Gemini | Provider::GeminiVertex
-        ) {
+        let id_field = if matches!(provider, Provider::Ollama | Provider::Gemini) {
             "name"
         } else {
             "id"
@@ -200,32 +150,14 @@ fn parse_page(
             Provider::Gemini => raw_id
                 .strip_prefix("models/")
                 .ok_or(ChatError::InvalidResponse)?,
-            Provider::GeminiVertex => {
-                let Some(name) = raw_id.strip_prefix("publishers/google/models/") else {
-                    continue;
-                };
-                let name = name.split('@').next().unwrap_or_default();
-                // The publisher catalog also contains foundation and embedding models that are not chat models.
-                if !name.starts_with("gemini-")
-                    || name.starts_with("gemini-embedding")
-                    || !name
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-                {
-                    continue;
-                }
-                name
-            }
             _ => raw_id,
         };
         let id = safe_field(id, key)?;
-        let display = match entry.get(
-            if matches!(provider, Provider::Gemini | Provider::GeminiVertex) {
-                "displayName"
-            } else {
-                "display_name"
-            },
-        ) {
+        let display = match entry.get(if matches!(provider, Provider::Gemini) {
+            "displayName"
+        } else {
+            "display_name"
+        }) {
             None | Some(Value::Null) => None,
             Some(value) => {
                 Some(safe_field(value.as_str().ok_or(ChatError::InvalidResponse)?, key)?.to_owned())
@@ -252,7 +184,7 @@ fn parse_page(
             ),
             _ => return Err(ChatError::InvalidResponse),
         },
-        Provider::Gemini | Provider::GeminiVertex => match value.get("nextPageToken") {
+        Provider::Gemini => match value.get("nextPageToken") {
             None | Some(Value::Null) => None,
             Some(Value::String(token)) if token.is_empty() => None,
             Some(Value::String(token)) => Some(token.as_str()),
@@ -295,7 +227,6 @@ mod tests {
         }
         let url = reqwest::Url::parse("https://example.org/unknown").unwrap();
         assert!(listing_url(Provider::OpenAiCompatible, &url).is_err());
-        assert!(listing_url(Provider::GeminiVertex, &url).is_err());
         let mut models = vec![];
         let mut ids = HashSet::new();
         parse_page(Provider::Gemini, &json!({"models":[
@@ -353,47 +284,6 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["newer", "older", "unknown"]
         );
-    }
-
-    #[test]
-    fn vertex_catalog_uses_google_origin_and_lists_gemini_aliases() {
-        let endpoint = reqwest::Url::parse("https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/publishers/google/models/{model}:generateContent").unwrap();
-        let listing = listing_url(Provider::GeminiVertex, &endpoint).unwrap();
-        assert_eq!(
-            listing.as_str(),
-            "https://us-central1-aiplatform.googleapis.com/v1beta1/publishers/google/models"
-        );
-        for other in [
-            endpoint.as_str().replace(".com/", ".com.evil.example/"),
-            endpoint
-                .as_str()
-                .replace("/locations/us-central1/", "/locations/global/"),
-        ] {
-            assert!(
-                listing_url(
-                    Provider::GeminiVertex,
-                    &reqwest::Url::parse(&other).unwrap()
-                )
-                .is_err()
-            );
-        }
-        let mut models = vec![];
-        let token = parse_page(
-            Provider::GeminiVertex,
-            &json!({"publisherModels":[
-            {"name":"publishers/google/models/gemini-fixture@001"},
-            {"name":"publishers/google/models/gemini-fixture@002"},
-            {"name":"publishers/google/models/gemini-embedding-fixture"},
-            {"name":"publishers/google/models/imagen-fixture"}
-        ],"nextPageToken":"more"}),
-            None,
-            &mut models,
-            &mut HashSet::new(),
-        )
-        .unwrap();
-        assert_eq!(token.as_deref(), Some("more"));
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].id, "gemini-fixture");
     }
 
     #[tokio::test]
