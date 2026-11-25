@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ArrowUpRight, Circle, Copy, Crop, Droplet, EyeOff, Grid3X3, Hash, Highlighter, Minus, MousePointer2, Pencil, Plus, Redo2, Save, Square, Trash2, Type, Undo2 } from '@lucide/vue'
+import { ArrowUpRight, Circle, Copy, Crop, Droplet, EyeOff, Grid3X3, Hash, Highlighter, Minus, MoreHorizontal, MousePointer2, Pencil, Plus, Redo2, Save, Square, Trash2, Type, Undo2, X } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { onBeforeRouteLeave } from 'vue-router'
 import * as api from '../api/commands'
-import type { MediaSource } from '../api/types'
+import type { MediaSource, ScreenshotEditDocument } from '../api/types'
+import { annotationsFor } from '../utils/screenshotAnnotations'
 import { t } from '../i18n'
 import { useTasksStore } from '../stores/tasks'
 import { errorMessage } from '../utils/format'
@@ -34,7 +34,12 @@ const tools = [
 const MAX_HISTORY = 60
 const original = shallowRef<ImageBitmap | null>(null)
 const current = shallowRef<Snapshot | null>(null)
-const lastExported = shallowRef<Snapshot | null>(null)
+const annotations = annotationsFor(props.item, message => tasks.reportError(message, `${t.editor.saveFailed} ${props.item.fileName}`))
+const saveError = annotations.error
+const saving = annotations.saving
+const editedAt = annotations.editedAt
+const menu = ref<{ x: number; y: number } | null>(null)
+let initialized = false
 const previous = shallowRef<Snapshot[]>([])
 const following = shallowRef<Snapshot[]>([])
 const gesture = shallowRef<Gesture | null>(null)
@@ -42,7 +47,7 @@ const selected = ref<number | null>(null)
 const tool = ref<Tool>('arrow')
 const color = ref('#ff5147')
 const width = ref(4)
-const fontSize = ref(32)
+const fontSize = ref(96)
 const blurRadius = ref(10)
 const manualStep = ref<number | null>(null)
 const textDraft = ref<TextDraft | null>(null)
@@ -50,13 +55,15 @@ const resizeHover = ref<ResizeHandle | null>(null)
 const zoomLevels = [0.25, 0.5, 0.75, 1, 1.5, 2, 3]
 const zoom = ref<number | 'fit'>('fit')
 const viewport = ref<HTMLElement | null>(null)
+const spaceHeld = ref(false)
+const pan = ref<{ pointer: number; x: number; y: number; left: number; top: number } | null>(null)
+const zoomHelp = ref(false)
+let pannedWithSpace = false
 const available = ref({ width: 1, height: 1 })
 const canvas = ref<HTMLCanvasElement | null>(null)
 const error = ref('')
 const loading = ref(true)
 const busy = ref(false)
-const discard = ref(false)
-let discardAction: (() => void) | null = null
 const textInput = ref<HTMLTextAreaElement | null>(null)
 let observer: ResizeObserver | undefined
 let keepActive: ReturnType<typeof setInterval> | undefined
@@ -70,11 +77,6 @@ const previewPending = ref(false)
 const previewAtFullResolution = ref(false)
 const focusBefore = document.activeElement instanceof HTMLElement ? document.activeElement : null
 
-const dirty = computed(() => {
-  const draft = textDraft.value
-  const before = draft?.index === null || draft?.index === undefined ? '' : current.value?.marks[draft.index]?.text ?? ''
-  return (!!current.value && current.value !== lastExported.value) || (!!draft && draft.value !== before)
-})
 const activeMark = computed(() => selected.value === null ? null : current.value?.marks[selected.value] ?? null)
 const styleTool = computed(() => tool.value === 'select' ? activeMark.value?.kind : tool.value)
 const shownFontSize = computed(() => activeMark.value?.fontSize ?? (activeMark.value ? Math.max(12, activeMark.value.width) : fontSize.value))
@@ -105,32 +107,42 @@ const draftStyle = computed(() => {
   return { left: `${left}px`, top: `${top}px`, width: `${width}px` }
 })
 
-function notifyEditing() {
-  void api.noteUpdateActivity().catch((error: unknown) => console.warn('cannot report screenshot editing activity', error))
-}
-watch(dirty, (editing) => {
+watch([textDraft, saving, saveError], ([draft, writing, failed]) => {
   clearInterval(keepActive)
-  if (editing) {
-    // A background update must not discard a draft when the user switches windows.
-    notifyEditing()
-    keepActive = setInterval(notifyEditing, 20_000)
+  if (draft || writing || failed) {
+    const notify = () => { void api.noteUpdateActivity().catch((error: unknown) => console.warn('cannot report screenshot editing activity', error)) }
+    notify()
+    keepActive = setInterval(notify, 20_000)
   }
 })
 
 async function load() {
+  loading.value = true
+  error.value = ''
   try {
     const bitmap = await loadScreenshotImage(props.item)
     if (disposed) { bitmap.close(); return }
+    original.value?.close()
     original.value = bitmap
-    const start = { crop: { x: 0, y: 0, width: bitmap.width, height: bitmap.height }, marks: [] }
-    current.value = start
-    lastExported.value = start
+    const saved = await annotations.load()
+    if (disposed) return
+    current.value = saved ? snapshotFromNative(saved.edit) : { crop: { x: 0, y: 0, width: bitmap.width, height: bitmap.height }, marks: [] }
+    initialized = true
   } catch (e) {
     error.value = errorMessage(e)
   } finally { loading.value = false }
 }
 
-function nativeEdit(state: Snapshot) {
+function snapshotFromNative(edit: ScreenshotEditDocument): Snapshot {
+  return { crop: edit.crop, marks: edit.marks.map(mark => ({
+    kind: mark.tool, points: mark.points,
+    color: `#${mark.color.slice(0, 3).map(value => value.toString(16).padStart(2, '0')).join('')}`,
+    width: mark.width, text: mark.text, step: mark.step,
+    fontSize: mark.fontSize, blurRadius: mark.blurRadius,
+  })) }
+}
+
+function nativeEdit(state: Snapshot): ScreenshotEditDocument {
   return {
     crop: state.crop,
     marks: state.marks.map(mark => ({
@@ -174,6 +186,7 @@ async function updatePreview() {
   }
 }
 watch([current, fullResolution], ([state]) => { if (state) void updatePreview() }, { flush: 'sync' })
+watch(current, state => { if (initialized && state) annotations.save(nativeEdit(state)) }, { flush: 'sync' })
 
 function transformMark(drag: Extract<Gesture, { original: Mark }>): Mark {
   const image = original.value, mark = drag.original
@@ -333,6 +346,36 @@ function wheelZoom(event: WheelEvent) {
   stepZoom(event.deltaY < 0 ? 1 : -1, { x: event.clientX, y: event.clientY })
 }
 
+function startPan(event: PointerEvent) {
+  const view = viewport.value
+  if (!spaceHeld.value || !view || event.button !== 0 || !event.isPrimary || gesture.value || textDraft.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  pannedWithSpace = true
+  pan.value = { pointer: event.pointerId, x: event.clientX, y: event.clientY, left: view.scrollLeft, top: view.scrollTop }
+  view.setPointerCapture(event.pointerId)
+}
+function movePan(event: PointerEvent) {
+  const view = viewport.value, drag = pan.value
+  if (!view || !drag || drag.pointer !== event.pointerId) return
+  event.preventDefault()
+  event.stopPropagation()
+  view.scrollLeft = drag.left - (event.clientX - drag.x)
+  view.scrollTop = drag.top - (event.clientY - drag.y)
+}
+function endPan(event: PointerEvent) {
+  if (pan.value?.pointer !== event.pointerId) return
+  event.stopPropagation()
+  pan.value = null
+}
+function releaseSpace() { spaceHeld.value = false; pan.value = null }
+function onKeyUp(event: KeyboardEvent) {
+  if (event.code !== 'Space') return
+  if (pannedWithSpace) { event.preventDefault(); event.stopImmediatePropagation() }
+  pannedWithSpace = false
+  releaseSpace()
+}
+
 function pointAt(event: MouseEvent): Point | null {
   const crop = current.value?.crop
   const rect = canvas.value?.getBoundingClientRect()
@@ -381,7 +424,6 @@ function pointerDown(event: PointerEvent) {
   if (!point) return
   const state = current.value
   const kind = tool.value
-  cancelDiscard()
   if (kind === 'text') { startText(point); return }
   canvas.value?.focus({ preventScroll: true })
   if (kind === 'step') {
@@ -493,33 +535,16 @@ async function output(copy: boolean) {
       tasks.toast(t.editor.saved(result), 'ok')
       emit('saved', result)
     }
-    lastExported.value = state
   } catch (e) { error.value = errorMessage(e) }
   finally { busy.value = false }
 }
 
-function confirmChange(action: () => void) {
-  if (busy.value || gesture.value) return
-  if (!dirty.value) { action(); return }
-  discardAction = action
-  discard.value = true
+function requestClose() { emit('close') }
+defineExpose({ confirmChange: (action: () => void) => action() })
+function openMenu(event: MouseEvent) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  menu.value = { x: rect.left, y: rect.bottom }
 }
-function cancelDiscard() {
-  discardAction = null
-  discard.value = false
-}
-function acceptDiscard() {
-  const action = discardAction
-  cancelDiscard()
-  action?.()
-}
-function requestClose() { confirmChange(() => emit('close')) }
-defineExpose({ confirmChange })
-onBeforeRouteLeave(() => {
-  if (!busy.value && !dirty.value) return true
-  requestClose()
-  return false
-})
 function onKey(event: KeyboardEvent) {
   const modal = document.querySelector('[role="dialog"][aria-modal="true"]')
   if (modal && !modal.contains(viewport.value)) return
@@ -541,14 +566,22 @@ function onKey(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopImmediatePropagation()
-    if (discard.value) cancelDiscard()
+    if (menu.value) menu.value = null
+    else if (zoomHelp.value) zoomHelp.value = false
     else if (gesture.value) gesture.value = null
     else if (textDraft.value) { textDraft.value = null; canvas.value?.focus({ preventScroll: true }) }
     else requestClose()
     return
   }
   const target = event.target instanceof Element ? event.target : null
-  if (discard.value || event.isComposing || target?.closest('input:not([type="range"]):not([type="color"]),textarea,select,[contenteditable]:not([contenteditable="false"])')) return
+  if (event.isComposing || target?.closest('input:not([type="range"]):not([type="color"]),textarea,select,[contenteditable]:not([contenteditable="false"])')) return
+  if (event.code === 'Space' && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      (target === canvas.value || target === viewport.value || target === document.body ||
+        (target instanceof HTMLButtonElement && viewport.value?.parentElement?.contains(target)))) {
+    if (!(target instanceof HTMLButtonElement)) event.preventDefault()
+    spaceHeld.value = true
+    return
+  }
   const shortcuts = ['z', 'y', 's', 'c']
   const logicalKey = event.key.toLowerCase()
   // Non-Latin layouts change `key` (for example Z becomes Я), but not the physical code.
@@ -569,6 +602,8 @@ function onKey(event: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener('keydown', onKey, true)
+  window.addEventListener('keyup', onKeyUp, true)
+  window.addEventListener('blur', releaseSpace)
   viewport.value?.closest('[role="dialog"]')?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')?.focus()
   if (viewport.value) {
     observer = new ResizeObserver(([entry]) => {
@@ -579,8 +614,11 @@ onMounted(() => {
   void load()
 })
 onBeforeUnmount(() => {
+  if (textDraft.value) applyText()
   disposed = true
   window.removeEventListener('keydown', onKey, true)
+  window.removeEventListener('keyup', onKeyUp, true)
+  window.removeEventListener('blur', releaseSpace)
   observer?.disconnect()
   clearInterval(keepActive)
   cancelAnimationFrame(repaint)
@@ -592,13 +630,15 @@ onBeforeUnmount(() => {
 
 <template>
   <component :is="inline ? 'div' : ModalDialog" :title="t.editor.title" :large="!inline" class="flex min-h-0 flex-1 flex-col" @close="requestClose">
-    <header v-if="inline" class="flex items-center justify-between border-b border-line px-3 py-2">
-      <h2 class="font-semibold">{{ t.editor.title }}</h2>
-      <button class="btn btn-ghost" type="button" @click="requestClose">{{ t.common.close }}</button>
+    <header class="flex flex-wrap items-center gap-2 border-b border-line px-3 py-2">
+      <span class="min-w-0 flex-1 truncate font-semibold" :title="item.fileName">{{ item.fileName }}</span>
+      <span v-if="editedAt" class="text-xs text-muted">{{ t.editor.lastEdited(new Date(editedAt).toLocaleString()) }}</span>
+      <button class="btn btn-primary" :disabled="!current || busy || !!gesture || !!textDraft || previewPending || !previewReady" @click="output(true)"><Copy :size="15" />{{ t.editor.copy }}</button>
+      <button class="btn" :disabled="!current || busy || !!gesture || !!textDraft || previewPending || !previewReady" @click="output(false)"><Save :size="15" />{{ t.editor.exportPng }}</button>
+      <button class="btn btn-icon" type="button" :aria-label="t.mediaMenu.file" :title="t.mediaMenu.file" @click="openMenu"><MoreHorizontal :size="16" /></button>
+      <MediaActions v-if="menu" in-editor :item="item" :x="menu.x" :y="menu.y" :shared="shared || item.instanceId === null" :protect-original="busy || saving || !!gesture || !!textDraft || !!saveError" @close="menu = null" @changed="emit('changed')" />
+      <button v-if="inline" class="btn btn-icon" type="button" :aria-label="t.common.close" :title="t.common.close" @click="requestClose"><X :size="16" /></button>
     </header>
-    <div class="shrink-0 border-b border-line px-3 py-2">
-      <MediaActions inline in-editor :item="item" :shared="shared || item.instanceId === null" :protect-original="dirty || busy || !!gesture" @changed="emit('changed')" />
-    </div>
     <div class="flex shrink-0 flex-wrap items-center gap-1 border-b border-line p-2" role="group" :aria-label="t.editor.toolbar">
       <button v-for="entry in tools" :key="entry.kind" type="button" class="btn btn-ghost btn-icon"
         :class="tool === entry.kind ? '!bg-accent/15 !text-accent' : ''" :title="t.editor.tools[entry.kind]"
@@ -621,13 +661,20 @@ onBeforeUnmount(() => {
       <label v-else-if="styleTool === 'blur'" class="flex items-center gap-1.5"><span>{{ t.editor.blurRadius }}</span><input :value="shownBlurRadius" type="range" min="1" max="40" class="w-28" @change="changeBlurRadius" /><span class="tabular-nums text-muted">{{ shownBlurRadius }} px</span></label>
       <label v-else class="flex items-center gap-1.5"><span>{{ t.editor.width }}</span><input v-model.number="width" type="range" min="1" max="20" class="w-20" /><span class="w-5 tabular-nums text-muted">{{ width }}</span></label>
       <div class="ml-auto flex items-center gap-1" role="group" :aria-label="t.editor.zoom">
-        <button class="btn" type="button" :aria-pressed="zoom === 'fit'" @click="setZoom('fit')">{{ t.editor.fit }}</button>
+        <div class="relative">
+          <button class="btn btn-icon" type="button" :aria-label="t.editor.zoomHelp" :aria-expanded="zoomHelp" @click="zoomHelp = !zoomHelp">?</button>
+          <div v-if="zoomHelp" class="card absolute right-0 z-30 mt-1 w-64 p-3 shadow-[var(--shadow-pop)]">
+            <p>{{ t.editor.zoomGestures }}</p>
+            <button class="btn mt-2" type="button" @click="setZoom('fit'); zoomHelp = false">{{ t.editor.fit }}</button>
+          </div>
+        </div>
         <button class="btn btn-icon" type="button" :aria-label="t.editor.zoomOut" :disabled="scale <= zoomLevels[0]!" @click="stepZoom(-1)"><Minus :size="15" /></button>
         <button class="btn min-w-14 tabular-nums" type="button" title="100%" @click="setZoom(1)">{{ Math.round(scale * 100) }}%</button>
         <button class="btn btn-icon" type="button" :aria-label="t.editor.zoomIn" :disabled="scale >= zoomLevels[zoomLevels.length - 1]!" @click="stepZoom(1)"><Plus :size="15" /></button>
       </div>
     </div>
-    <div ref="viewport" class="min-h-0 overflow-auto bg-black/30" :class="inline ? 'h-[clamp(240px,56vh,720px)] flex-none' : 'flex-1'" @wheel="wheelZoom">
+    <div ref="viewport" class="min-h-0 overflow-auto bg-black/30" :class="inline ? 'h-[clamp(240px,56vh,720px)] flex-none' : 'flex-1'" @wheel="wheelZoom"
+      @pointerdown.capture="startPan" @pointermove.capture="movePan" @pointerup.capture="endPan" @pointercancel.capture="endPan" @lostpointercapture.capture="endPan">
       <div v-if="loading" class="grid h-full place-items-center text-muted" role="status">{{ t.common.loading }}</div>
       <div v-if="!loading && previewPending && (!preview || previewAtFullResolution !== fullResolution)" class="pointer-events-none sticky top-0 left-0 z-20 h-0">
         <p role="status" class="pt-3 text-center text-muted">{{ fullResolution ? t.editor.fullPreview : t.common.loading }}</p>
@@ -637,7 +684,7 @@ onBeforeUnmount(() => {
           <canvas
             ref="canvas" :style="canvasStyle" tabindex="0" :aria-label="t.editor.canvas"
             class="block touch-none bg-black shadow-[var(--shadow-pop)] outline-none focus-visible:ring-2 focus-visible:ring-accent"
-            :class="[tool === 'select' ? 'cursor-default' : 'cursor-crosshair', { invisible: previewAtFullResolution !== fullResolution, '[image-rendering:pixelated]': scale > 1 }]"
+            :class="[spaceHeld ? (pan ? 'cursor-grabbing' : 'cursor-grab') : tool === 'select' ? 'cursor-default' : 'cursor-crosshair', { invisible: previewAtFullResolution !== fullResolution, '[image-rendering:pixelated]': scale > 1 }]"
             @pointerdown="pointerDown" @pointermove="pointerMove" @pointerup="pointerUp" @pointerleave="resizeHover = null"
             @pointercancel="gesture = null" @lostpointercapture="gesture = null" @dblclick="editTextAt"
           />
@@ -651,18 +698,9 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
-    <p v-if="error" role="alert" class="max-h-24 overflow-auto border-t border-danger/40 bg-danger/10 p-2 text-danger">{{ error }}</p>
-    <footer class="flex shrink-0 flex-wrap justify-end gap-2 border-t border-line px-4 py-3">
-      <p v-if="discard" class="mr-auto self-center text-warn" role="status">{{ t.editor.unsaved }}</p>
-      <p v-else class="mr-auto min-w-0 self-center truncate text-muted" :title="item.fileName">{{ item.fileName }}<template v-if="current"> · {{ current.crop.width }} × {{ current.crop.height }}</template></p>
-      <template v-if="discard">
-        <button class="btn" @click="cancelDiscard">{{ t.common.cancel }}</button>
-        <button class="btn btn-danger" @click="acceptDiscard">{{ t.editor.discard }}</button>
-      </template>
-      <template v-else>
-        <button class="btn" :disabled="!current || busy || !!gesture || !!textDraft || previewPending || !previewReady" @click="output(true)"><Copy :size="15" />{{ t.editor.copy }}</button>
-        <button class="btn btn-primary" :disabled="!current || busy || !!gesture || !!textDraft || previewPending || !previewReady" @click="output(false)"><Save :size="15" />{{ t.editor.saveCopy }}</button>
-      </template>
-    </footer>
+    <div v-if="error" role="alert" class="max-h-24 overflow-auto border-t border-danger/40 bg-danger/10 p-2 text-danger">{{ error }} <button v-if="!current && !loading" class="btn" @click="load">{{ t.gallery.retry }}</button></div>
+    <div v-if="saveError" role="alert" class="flex flex-wrap items-center gap-2 border-t border-danger/40 bg-danger/10 p-2 text-danger">
+      <span>{{ t.editor.saveFailed }} {{ saveError }}</span><button class="btn" @click="annotations.retry()">{{ t.gallery.retry }}</button>
+    </div>
   </component>
 </template>

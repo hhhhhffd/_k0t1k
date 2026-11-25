@@ -22,7 +22,6 @@ const shots = ref<Screenshot[]>([])
 const loading = ref(true)
 const viewing = ref<number | null>(null)
 const editing = computed(() => api.nativeScreenshotEditorAvailable && viewing.value !== null ? shots.value[viewing.value] : null)
-const editor = ref<{ confirmChange: (action: () => void) => void } | null>(null)
 const deleting = ref<Screenshot[]>([])
 const view = useViewMode('screenshots', 'tiles')
 const selected = ref(new Set<string>())
@@ -80,11 +79,7 @@ onMounted(load)
 watch(() => props.instanceId, load)
 
 const openFolder = () => tasks.guard(() => api.openScreenshotsFolder(props.instanceId))
-function changeShot(index: number) {
-  const change = () => { viewing.value = index }
-  if (editor.value) editor.value.confirmChange(change)
-  else change()
-}
+function changeShot(index: number) { viewing.value = index }
 async function mediaChanged() {
   viewing.value = null
   await load()
@@ -176,7 +171,7 @@ async function confirmDelete() {
       @close="viewing = null"
     >
       <template #editor>
-        <ScreenshotEditor v-if="editing" :key="`${instanceId}:${editing.path}`" ref="editor" :item="mediaRef(editing)" :shared="shared" inline @close="viewing = null" @saved="reloadEdited" @changed="mediaChanged" />
+        <ScreenshotEditor v-if="editing" :key="`${instanceId}:${editing.path}`" :item="mediaRef(editing)" :shared="shared" inline @close="viewing = null" @saved="reloadEdited" @changed="mediaChanged" />
       </template>
     </ScreenshotViewer>
 

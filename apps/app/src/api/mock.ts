@@ -959,6 +959,8 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       return (await fetch(shot.path)).arrayBuffer()
     }
     case 'copy_edited_image': throw new Error('Native image clipboard is unavailable in the browser mock')
+    case 'load_screenshot_annotations':
+    case 'save_screenshot_annotations':
     case 'preview_screenshot_edit':
     case 'save_screenshot_edit':
     case 'copy_screenshot_edit': throw new Error('The Rust screenshot editor is unavailable in the browser mock')

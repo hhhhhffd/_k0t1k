@@ -499,6 +499,10 @@ const editHeaders = (args: object) => {
 }
 export const readMediaForEdit = (item: MediaRef) => call<ArrayBuffer>('read_media_for_edit', mediaArgs(item))
 export const nativeScreenshotEditorAvailable = isTauri && navigator.userAgent.includes('Windows')
+export const loadScreenshotAnnotations = (item: MediaRef) =>
+  call<{ edit: ScreenshotEditDocument; editedAt: number } | null>('load_screenshot_annotations', mediaArgs(item))
+export const saveScreenshotAnnotations = (item: MediaRef, edit: ScreenshotEditDocument) =>
+  call<number>('save_screenshot_annotations', { ...mediaArgs(item), edit })
 export const previewScreenshotEdit = (item: MediaRef, edit: ScreenshotEditDocument, fullResolution = false) =>
   call<ArrayBuffer>('preview_screenshot_edit', { ...mediaArgs(item), edit, fullResolution })
 export const saveScreenshotEdit = (item: MediaRef, edit: ScreenshotEditDocument) =>
