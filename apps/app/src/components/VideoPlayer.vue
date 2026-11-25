@@ -42,7 +42,7 @@ onBeforeUnmount(() => {
       controls
       playsinline
       preload="metadata"
-      class="block max-h-[65vh] min-h-32 w-full bg-black object-contain"
+      class="block max-h-[40vh] min-h-32 w-full bg-black object-contain"
       @loadedmetadata="ready"
       @playing="buffering = false"
       @canplay="buffering = false"
@@ -71,7 +71,7 @@ onBeforeUnmount(() => {
           <LoaderCircle :size="14" class="motion-safe:animate-spin" aria-hidden="true" />{{ loading ? t.common.loading : t.gallery.buffering }}
         </span>
       </div>
-      <button type="button" class="btn" :title="t.gallery.openDefault" @click="emit('openExternal')"><ExternalLink :size="15" aria-hidden="true" />{{ t.gallery.open }}</button>
+      <button v-if="failed" type="button" class="btn" :title="t.gallery.openDefault" @click="emit('openExternal')"><ExternalLink :size="15" aria-hidden="true" />{{ t.gallery.openPlayer }}</button>
     </div>
   </div>
 </template>

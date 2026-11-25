@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Clipboard, Copy, ExternalLink, FolderOpen, Pencil, Scissors, Trash2 } from '@lucide/vue'
+import { Clipboard, Copy, ExternalLink, FolderOpen, MoreHorizontal, Pencil, Scissors, Trash2 } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import * as api from '../api/commands'
 import { t } from '../i18n'
@@ -17,12 +17,30 @@ const props = withDefaults(defineProps<{
   shared?: boolean
   editing?: boolean
   inline?: boolean
+  galleryToolbar?: boolean
   inEditor?: boolean
   protectOriginal?: boolean
 }>(), { x: 0, y: 0 })
 const emit = defineEmits<{ close: []; edit: []; changed: [] }>()
 const tasks = useTasksStore()
 const menuOpen = ref(true)
+const toolbarMenu = ref<{ x: number; y: number } | null>(null)
+const canCopyFile = api.isTauri && navigator.userAgent.includes('Windows')
+function showToolbarMenu(event: MouseEvent) {
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  toolbarMenu.value = { x: rect.left, y: rect.bottom }
+  void nextTick(() => document.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus())
+}
+function copyPrimary() {
+  void tasks.guard(async () => {
+    if (image.value) {
+      await copyOriginalScreenshot(props.item)
+      tasks.toast(t.editor.originalCopied, 'ok')
+    } else {
+      await api.copyMediaFile(props.item, false)
+    }
+  })
+}
 const dialog = ref<'delete' | 'rename' | null>(null)
 const dialogItem = ref<ScreenshotImage>(props.item)
 const newName = ref(props.item.fileName)
@@ -65,6 +83,10 @@ const items = computed<MenuItem[]>(() => [
   { label: t.gallery.rename, icon: Pencil, disabled: props.protectOriginal || busy.value, action: () => openDialog('rename') },
   { label: t.common.delete, icon: Trash2, separatorBefore: true, danger: true, disabled: props.protectOriginal || busy.value, action: () => openDialog('delete') },
 ])
+const toolbarItems = computed(() => items.value.filter((item) =>
+  item.label !== t.common.delete && item.label !== t.editor.copyOriginal &&
+  (image.value || (item.label !== t.gallery.copyFile && item.label !== t.gallery.open)),
+))
 watch(menuOpen, (open) => { if (!open && !dialog.value) closeMenu() })
 const previousFocus = !props.inline && document.activeElement instanceof HTMLElement ? document.activeElement : null
 if (!props.inline) void nextTick(() => document.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus())
@@ -86,7 +108,13 @@ async function run(action: () => Promise<void>) {
 </script>
 
 <template>
-  <div v-if="inline" class="flex flex-wrap items-center gap-2" role="group" :aria-label="t.mediaMenu.file">
+  <div v-if="inline && galleryToolbar" class="flex flex-wrap items-center gap-2" role="group" :aria-label="t.mediaMenu.file">
+    <button v-if="image || canCopyFile" type="button" class="btn btn-primary" @click="copyPrimary"><Copy :size="15" aria-hidden="true" />{{ image ? t.gallery.copyImage : t.gallery.copyVideo }}</button>
+    <button type="button" class="btn btn-icon" :aria-label="t.gallery.moreActions" :title="t.gallery.moreActions" :aria-expanded="!!toolbarMenu" aria-haspopup="menu" @click="showToolbarMenu"><MoreHorizontal :size="16" /></button>
+    <button type="button" class="btn btn-icon text-danger" :aria-label="t.common.delete" :title="t.common.delete" :disabled="protectOriginal || busy" @click="openDialog('delete')"><Trash2 :size="16" /></button>
+    <ContextMenu v-if="toolbarMenu" :x="toolbarMenu.x" :y="toolbarMenu.y" :items="toolbarItems" @close="toolbarMenu = null" />
+  </div>
+  <div v-else-if="inline" class="flex flex-wrap items-center gap-2" role="group" :aria-label="t.mediaMenu.file">
     <button v-for="action in items" :key="action.label" type="button" class="btn inline-flex items-center gap-2" :class="{ 'text-danger': action.danger }" :disabled="action.disabled" :title="action.disabled && protectOriginal ? t.editor.protectOriginal : (action.title ?? action.label)" @click="action.action()">
       <UiIcon :name="action.iconKey ?? ''" :icon="action.icon" :size="15" />
       {{ action.label }}

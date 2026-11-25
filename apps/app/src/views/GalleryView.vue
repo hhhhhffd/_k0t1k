@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { FolderOpen, RefreshCw, X } from '@lucide/vue'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import * as api from '../api/commands'
 import type { MediaItem } from '../api/types'
 import { t } from '../i18n'
@@ -22,7 +22,6 @@ const instance = ref('all')
 const selected = ref<MediaItem | null>(null)
 const preview = ref<MediaItem | null>(null)
 const editing = computed(() => api.nativeScreenshotEditorAvailable && preview.value?.kind === 'image' ? preview.value : null)
-const editor = ref<InstanceType<typeof ScreenshotEditor> | null>(null)
 const previewPanel = ref<HTMLElement | null>(null)
 const typeOptions = computed(() => [
   { value: 'all', label: t.gallery.allTypes },
@@ -50,6 +49,13 @@ const filtered = computed(() => items.value.filter((item) =>
   (type.value === 'all' || item.kind === type.value) &&
   (instance.value === 'all' || (instance.value === 'shared' ? item.instanceId === null : item.instanceId === instance.value)),
 ))
+function mediaKey(item: MediaItem) { return JSON.stringify([item.source, item.instanceId, item.fileName]) }
+watch(filtered, (visible) => {
+  const reconcile = (item: MediaItem | null) => item ? visible.find((candidate) => mediaKey(candidate) === mediaKey(item)) ?? null : null
+  selected.value = reconcile(selected.value)
+  preview.value = reconcile(preview.value)
+  if (context.value && !reconcile(context.value.item)) context.value = null
+}, { flush: 'sync' })
 async function load() {
   loading.value = true
   error.value = ''
@@ -58,12 +64,8 @@ async function load() {
   finally { loading.value = false }
 }
 function select(item: MediaItem) {
-  const apply = () => {
-    selected.value = item
-    if (preview.value && preview.value.path !== item.path) preview.value = item
-  }
-  if (editor.value && preview.value?.path !== item.path) editor.value.confirmChange(apply)
-  else apply()
+  selected.value = item
+  if (preview.value && mediaKey(preview.value) !== mediaKey(item)) preview.value = item
 }
 async function view(item: MediaItem) {
   if (preview.value) { select(item); return }
@@ -91,20 +93,20 @@ onMounted(load)
     </div>
     <div v-if="preview" ref="previewPanel" class="card flex flex-col gap-3 p-3">
       <div v-if="!editing" class="flex flex-wrap items-center gap-2">
-        <span class="min-w-24 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
-        <MediaActions inline :item="preview" :shared="preview.instanceId === null" @changed="changed" />
+        <span class="min-w-0 flex-1 truncate font-semibold" :title="preview.fileName">{{ preview.fileName }}</span>
+        <MediaActions inline gallery-toolbar :item="preview" :shared="preview.instanceId === null" @changed="changed" />
         <button class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
       </div>
-      <ScreenshotEditor v-if="editing" :key="editing.path" ref="editor" :item="editing" inline @close="preview = null" @saved="load" @changed="changed" />
-      <img v-else-if="preview.kind === 'image'" :src="api.fileUrl(preview.path)" :alt="preview.fileName" class="max-h-[65vh] w-full object-contain" />
+      <ScreenshotEditor v-if="editing" :key="editing.path" :item="editing" inline @close="preview = null" @saved="load" @changed="changed" />
+      <img v-else-if="preview.kind === 'image'" :src="api.fileUrl(preview.path)" :alt="preview.fileName" class="max-h-[40vh] w-full object-contain" />
       <VideoPlayer v-else :key="preview.path" :src="api.fileUrl(preview.path)" :title="preview.fileName" @open-external="openSelected" />
     </div>
     <p v-if="loading" class="py-10 text-center text-faint">{{ t.common.loading }}</p>
     <div v-else-if="error" role="alert" class="py-10 text-center"><p>{{ t.gallery.error }}</p><p class="mt-1 text-faint">{{ error }}</p><button class="btn mt-3" @click="load">{{ t.gallery.retry }}</button></div>
     <p v-else-if="!filtered.length" class="py-10 text-center text-faint">{{ t.gallery.empty }}</p>
     <ul v-else class="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2.5">
-      <li v-for="item in filtered" :key="`${item.source}:${item.instanceId}:${item.fileName}`">
-        <button class="card group block w-full overflow-hidden text-left hover:border-accent/60" :class="selected === item ? '!border-accent !bg-accent/15' : ''" :aria-pressed="selected === item" @click="select(item)" @dblclick="view(item)" @keydown.enter.prevent="view(item)" @keydown="contextKey(item, $event)" @contextmenu="showContext(item, $event)">
+      <li v-for="item in filtered" :key="mediaKey(item)">
+        <button class="card group block w-full overflow-hidden text-left hover:border-accent/60" :class="selected !== null && mediaKey(selected) === mediaKey(item) ? '!border-accent !bg-accent/15' : ''" :aria-pressed="selected !== null && mediaKey(selected) === mediaKey(item)" @click="select(item)" @dblclick="view(item)" @keydown.enter.prevent="view(item)" @keydown="contextKey(item, $event)" @contextmenu="showContext(item, $event)">
           <img v-if="item.kind === 'image'" :src="api.fileUrl(item.path)" :alt="item.fileName" loading="lazy" class="aspect-video w-full bg-raised object-cover" />
           <VideoThumbnail v-else :src="api.fileUrl(item.path)" />
           <span class="block truncate px-2 pt-1.5 text-[12px]">{{ item.fileName }}</span>
