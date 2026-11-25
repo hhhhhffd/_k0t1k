@@ -288,11 +288,16 @@ function queuePaint() {
 }
 watch([preview, current, canvas, tool, gesture, selected, scale], queuePaint, { flush: 'post' })
 
-function commit(next: Snapshot) {
-  if (!current.value) return
+function commit(next: Snapshot): boolean {
+  if (!current.value) return false
+  if (next.marks.length > 128 || next.marks.reduce((sum, mark) => sum + mark.points.length, 0) > 8192 || next.marks.some(mark => new TextEncoder().encode(mark.text ?? '').length > 4096)) {
+    tasks.reportError(t.editor.limitReached, t.editor.title)
+    return false
+  }
   previous.value = [...previous.value, current.value].slice(-MAX_HISTORY)
   current.value = next
   following.value = []
+  return true
 }
 function undo() {
   const before = previous.value[previous.value.length - 1]
@@ -395,13 +400,13 @@ function applyText() {
   const draft = textDraft.value, state = current.value
   if (!draft || !state) return
   const text = draft.value.trim()
-  textDraft.value = null
   if (text) {
     const marks = draft.index === null
       ? [...state.marks, { kind: 'text' as const, points: [draft.point], color: color.value, width: width.value, fontSize: fontSize.value, text }]
       : state.marks.map((mark, index) => index === draft.index ? { ...mark, text } : mark)
-    commit({ ...state, marks })
+    if (!commit({ ...state, marks })) return
   }
+  textDraft.value = null
   canvas.value?.focus({ preventScroll: true })
 }
 function editTextAt(event: MouseEvent) {
@@ -424,6 +429,10 @@ function pointerDown(event: PointerEvent) {
   if (!point) return
   const state = current.value
   const kind = tool.value
+  if (kind !== 'select' && kind !== 'crop' && (state.marks.length >= 128 || state.marks.reduce((sum, mark) => sum + mark.points.length, 0) >= 8192)) {
+    tasks.reportError(t.editor.limitReached, t.editor.title)
+    return
+  }
   if (kind === 'text') { startText(point); return }
   canvas.value?.focus({ preventScroll: true })
   if (kind === 'step') {

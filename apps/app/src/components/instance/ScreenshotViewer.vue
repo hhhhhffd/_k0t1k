@@ -32,13 +32,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
   <Teleport to="body">
     <div v-if="shot" class="anim-fade fixed inset-0 z-50 flex flex-col bg-black/95 backdrop-blur-sm" role="region" :aria-label="shot.fileName">
       <header class="flex shrink-0 flex-wrap items-center gap-3 px-4 py-3 text-white">
-        <div class="min-w-24 flex-1">
+        <div v-if="!editing" class="min-w-24 flex-1">
           <p class="truncate font-semibold">{{ shot.fileName }}</p>
           <p class="text-[12px] text-white/60">
             {{ index + 1 }} / {{ shots.length }} · {{ formatBytes(shot.size) }} · {{ formatRelative(new Date(shot.modified).toISOString()) }}
           </p>
         </div>
         <template v-if="editing && shots.length > 1">
+          <div class="flex-1" />
           <button class="btn btn-ghost btn-icon text-white" :aria-label="t.shots.previous" @click="step(-1)"><ChevronLeft :size="20" /></button>
           <button class="btn btn-ghost btn-icon text-white" :aria-label="t.shots.next" @click="step(1)"><ChevronRight :size="20" /></button>
         </template>
