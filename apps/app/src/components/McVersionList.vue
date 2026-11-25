@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RefreshCw } from '@lucide/vue'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { listMinecraftVersions } from '../api/commands'
 import type { MinecraftVersion } from '../api/types'
 import { t } from '../i18n'
@@ -9,6 +9,7 @@ import CheckBox from './CheckBox.vue'
 
 /** Empty until the list is loaded; then the recommended version is picked unless one was given. */
 const model = defineModel<string>({ required: true })
+const props = defineProps<{ clearHiddenSelection?: boolean }>()
 const tasks = useTasksStore()
 
 const TYPES = ['release', 'snapshot', 'old_beta', 'old_alpha', 'experiment'] as const
@@ -24,16 +25,23 @@ const visible = computed(() => {
   const needle = search.value.trim().toLowerCase()
   return versions.value.filter((v) => shown[typeOf(v)] && v.version.toLowerCase().includes(needle))
 })
+watch(visible, (items) => {
+  if (props.clearHiddenSelection && model.value && !items.some((v) => v.version === model.value)) model.value = ''
+}, { flush: 'sync' })
 
 async function load() {
   loading.value = true
   const list = await tasks.guard(listMinecraftVersions)
   loading.value = false
   if (!list) return
-  versions.value = list
   const current = list.find((v) => v.version === model.value)
   if (current) shown[typeOf(current)] = true
-  else model.value = list.find((v) => v.recommended)?.version ?? list[0]?.version ?? ''
+  versions.value = list
+  if (!current) {
+    const preferred = list.find((v) => v.recommended) ?? list[0]
+    if (!props.clearHiddenSelection) model.value = preferred?.version ?? ''
+    else if (preferred && visible.value.some((v) => v.version === preferred.version)) model.value = preferred.version
+  }
 }
 onMounted(load)
 </script>

@@ -186,7 +186,7 @@ function create() {
         <h3 class="shrink-0 text-[15px] font-semibold">{{ t.create.pages[page] }}</h3>
 
         <template v-if="page === 'custom'">
-          <div class="flex min-h-[250px] flex-[3] flex-col"><McVersionList v-model="mcVersion" /></div>
+          <div class="flex min-h-[250px] flex-[3] flex-col"><McVersionList v-model="mcVersion" clear-hidden-selection /></div>
           <div class="flex min-h-[240px] flex-[2] flex-col border-t border-line pt-3">
             <LoaderPicker v-model:loader="loader" v-model:loader-version="loaderVersion" v-model:client="client" :mc-version="mcVersion" />
           </div>
@@ -212,7 +212,7 @@ function create() {
 
     <template #footer>
       <button class="btn" @click="emit('close')">{{ t.common.cancel }}</button>
-      <button class="btn btn-primary min-w-24" :disabled="!canCreate" @click="create">{{ t.common.create }}</button>
+      <button class="btn btn-primary min-w-24" :disabled="!canCreate" @click="create">{{ page === 'custom' && mcVersion ? `${t.common.create} · ${mcVersion}` : t.common.create }}</button>
     </template>
   </ModalDialog>
 </template>
