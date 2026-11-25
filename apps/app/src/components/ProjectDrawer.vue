@@ -23,7 +23,9 @@ const ratscan = useRatscanStore()
 const packs = usePacksStore()
 
 const versions = ref<ProjectVersion[]>([])
+const compatibleVersions = ref<ProjectVersion[]>([])
 const loading = ref(true)
+const versionsError = ref(false)
 const target = ref(props.instanceId || store.instances[0]?.id || '')
 const busy = ref<string | null>(null)
 const installedIds = ref(new Set<string>())
@@ -86,6 +88,7 @@ async function loadProject() {
 // A data pack lives in one world of the target instance, so that world is chosen too.
 const isDatapack = computed(() => props.kind === 'dataPack')
 const worldOptions = ref<{ value: string; label: string }[]>([])
+const worldsLoading = ref(false)
 const targetWorld = ref(props.world ?? '')
 const showAll = ref(false)
 const targetOptions = computed(() => store.instances.map((i) => ({ value: i.id, label: i.name })))
@@ -106,14 +109,31 @@ function mismatch(v: ProjectVersion): string | null {
   return reasons.length ? reasons.join(', ') : null
 }
 
+const quickVersion = computed(() => {
+  const { gameVersion, loader } = requirement.value
+  if (!target.value || !gameVersion || (props.kind === 'mod' && !loader) || loading.value || versionsError.value) return undefined
+  return compatibleVersions.value
+    .filter((v) => v.releaseType === 'release' && !mismatch(v))
+    .filter((v) => Number.isFinite(Date.parse(v.published)))
+    .reduce<ProjectVersion | undefined>((latest, v) => !latest || Date.parse(v.published) > Date.parse(latest.published) ? v : latest, undefined)
+})
+const installKey = (versionId: string, instanceId = target.value, world = targetWorld.value) =>
+  `${instanceId}\u0000${isDatapack.value ? world : ''}\u0000${versionId}`
+const quickFile = computed(() => quickVersion.value && selectedFile(quickVersion.value))
+const quickInstalled = computed(() => !!quickVersion.value && installedIds.value.has(installKey(quickVersion.value.id)))
+
 let loadSeq = 0
 async function loadVersions() {
   const seq = ++loadSeq
   loading.value = true
-  const filter = showAll.value ? {} : requirement.value
-  const result = (await tasks.guard(() => getProjectVersions(props.hit.platform, props.hit.projectId, filter))) ?? []
-  if (seq !== loadSeq) return // the target or the toggle changed while loading
-  versions.value = result
+  versionsError.value = false
+  const filter = { ...requirement.value }
+  const result = await tasks.guard(() => getProjectVersions(props.hit.platform, props.hit.projectId, filter))
+  const all = showAll.value && result ? await tasks.guard(() => getProjectVersions(props.hit.platform, props.hit.projectId, {})) : result
+  if (seq !== loadSeq) return
+  versionsError.value = !result || !all
+  compatibleVersions.value = result ?? []
+  versions.value = all ?? []
   loading.value = false
 }
 
@@ -126,16 +146,22 @@ onMounted(() => {
   void loadProject()
 })
 // the modpack filter is fixed for the drawer's lifetime, so only the target and the toggle matter
-watch([target, showAll], () => void loadVersions())
+watch([target, showAll], () => void loadVersions(), { flush: 'sync' })
 
+let worldsSeq = 0
 async function loadWorlds() {
   if (!isDatapack.value) return
+  const seq = ++worldsSeq
+  worldsLoading.value = true
+  worldOptions.value = []
   const list = (await tasks.guard(() => listWorlds(target.value))) ?? []
+  if (seq !== worldsSeq) return
   worldOptions.value = list.map((w) => ({ value: w.dirName, label: w.name === w.dirName ? w.name : `${w.name} (${w.dirName})` }))
   if (!worldOptions.value.some((w) => w.value === targetWorld.value)) targetWorld.value = worldOptions.value[0]?.value ?? ''
+  worldsLoading.value = false
 }
 onMounted(loadWorlds)
-watch(target, loadWorlds)
+watch(target, loadWorlds, { flush: 'sync' })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKey, true)
   previousFocus?.focus()
@@ -163,15 +189,17 @@ async function install(v: ProjectVersion) {
   unresolved.value = []
   const kind = props.kind
   const instanceId = target.value
+  const world = targetWorld.value
   const report = await tasks.guard(() =>
-    kind === 'dataPack' ? installDatapack(instanceId, targetWorld.value, v) : installVersion(instanceId, v, kind),
+    kind === 'dataPack' ? installDatapack(instanceId, world, v) : installVersion(instanceId, v, kind),
   )
   if (report) {
     unresolved.value = report.unresolvedDependencies
+    if (unresolved.value.length) tab.value = 'download'
     tasks.showBlocked(report.blocked, instanceId)
     const installed = report.installed.find((i) => !i.isDependency)
     if (installed) {
-      installedIds.value = new Set(installedIds.value).add(v.id)
+      installedIds.value = new Set(installedIds.value).add(installKey(v.id, instanceId, world))
       tasks.toast(t.browse.installedOk(installed.fileName), 'ok')
     }
     const added = report.installed.map((i) => i.fileName)
@@ -189,7 +217,7 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
   <Teleport to="body">
     <div class="anim-fade fixed inset-0 z-[55] flex items-center justify-center bg-black/50 p-3 sm:p-8" @mousedown.self="emit('close')">
     <aside ref="dialog" class="card anim-pop flex h-[min(82vh,850px)] w-[min(1100px,90vw)] max-h-full max-w-full flex-col overflow-hidden bg-surface shadow-[var(--shadow-pop)]" role="dialog" aria-modal="true" :aria-label="hit.title" tabindex="-1">
-      <header class="flex items-start gap-3 border-b border-line p-4">
+      <header class="flex flex-wrap items-start gap-3 border-b border-line p-4">
         <ProjectIcon :hit="hit" :size="56" />
         <div class="min-w-0 flex-1">
           <h2 class="truncate text-[17px] font-bold">{{ hit.title }}</h2>
@@ -200,6 +228,19 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
           </div>
         </div>
         <button class="btn btn-ghost btn-icon" :aria-label="t.common.close" @click="emit('close')"><X :size="16" /></button>
+        <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-col sm:items-end">
+          <button v-if="quickFile?.url === null && safeHttps(quickFile.downloadPage)" class="btn btn-primary" :disabled="busy !== null || (isDatapack && (worldsLoading || !targetWorld))" @click="tasks.guard(() => openExternal(safeHttps(quickFile?.downloadPage)!))">
+            <ExternalLink :size="14" />{{ t.browse.blockedLink }}
+          </button>
+          <button v-else class="btn btn-primary" :disabled="!quickVersion || !quickFile?.url || quickInstalled || busy !== null || (isDatapack && (worldsLoading || !targetWorld))" @click="quickVersion && install(quickVersion)">
+            <Download :size="14" />{{ quickInstalled ? t.browse.installed : t.browse.installLatest }}
+          </button>
+          <span class="max-w-64 truncate text-[12px] text-faint" role="status" :title="quickVersion?.name">
+            {{ loading ? t.common.loading : versionsError ? t.browse.versionsError : quickVersion ? quickVersion.name : t.browse.noStableVersion }}
+          </span>
+          <button class="max-w-64 truncate text-[12px] text-muted" @click="tab = 'download'">{{ targetOptions.find((option) => option.value === target)?.label || t.browse.noInstance }}<template v-if="isDatapack && targetWorld"> · {{ targetWorld }}</template></button>
+          <button v-if="!quickVersion || (isDatapack && !targetWorld) || (quickFile?.url === null && !safeHttps(quickFile.downloadPage))" class="text-[12px] text-accent" @click="tab = 'download'">{{ t.browse.versions }}</button>
+        </div>
       </header>
 
       <nav class="flex shrink-0 gap-1 border-b border-line px-4" :aria-label="hit.title">
@@ -262,6 +303,7 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
           {{ t.browse.filteredFor([requirement.gameVersion, requirement.loader ? LOADER_LABELS[requirement.loader] : ''].filter(Boolean).join(' · ')) }}
         </p>
         <p v-if="loading" class="text-faint">{{ t.common.loading }}</p>
+        <p v-else-if="versionsError" class="text-warn" role="alert">{{ t.browse.versionsError }} <button class="text-accent" @click="loadVersions">{{ t.browse.retry }}</button></p>
         <p v-else-if="!versions.length" class="text-faint">{{ t.browse.noVersions }}</p>
         <ul v-else class="flex flex-col gap-2">
           <li v-for="v in versions" :key="v.id" class="card bg-raised p-3">
@@ -288,10 +330,10 @@ const releaseClass = { release: 'badge-accent', beta: '', alpha: '' }
               <button
                 v-else
                 class="btn btn-primary h-7"
-                :disabled="!selectedFile(v) || busy !== null || !target || (isDatapack && !targetWorld)"
+                :disabled="!selectedFile(v) || busy !== null || !target || (isDatapack && (worldsLoading || !targetWorld))"
                 @click="install(v)"
               >
-                <Download :size="14" />{{ installedIds.has(v.id) ? t.browse.installed : t.browse.install }}
+                <Download :size="14" />{{ installedIds.has(installKey(v.id)) ? t.browse.installed : t.browse.install }}
               </button>
             </div>
             <p v-if="selectedFile(v)?.url === null" class="mt-2 flex items-start gap-1.5 rounded-md bg-warn/10 p-2 text-[12px] text-warn">
