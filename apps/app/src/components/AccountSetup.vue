@@ -13,6 +13,9 @@ const tasks = useTasksStore()
 
 const loginKind = ref<'microsoft' | 'elyby' | null>(null)
 const nickname = ref('')
+const nameInput = ref<HTMLInputElement | null>(null)
+const invalidName = ref(false)
+const adding = ref(false)
 
 function loginClosed() {
   loginKind.value = null
@@ -22,8 +25,17 @@ function loginClosed() {
 
 async function addOffline() {
   const name = nickname.value.trim()
-  if (!name) return
-  if ((await tasks.guard(() => store.addAccount(name))) !== undefined) emit('added')
+  if (adding.value || !name) return
+  if (!/^[a-zA-Z0-9_]{3,16}$/.test(name)) {
+    invalidName.value = true
+    nameInput.value?.focus()
+    return
+  }
+  invalidName.value = false
+  adding.value = true
+  const added = await tasks.guard(() => store.addAccount(name))
+  adding.value = false
+  if (added !== undefined) emit('added')
 }
 </script>
 
@@ -35,9 +47,12 @@ async function addOffline() {
     </div>
     <div>
       <p class="mb-1.5 text-muted">{{ t.account.offlineHint }}</p>
-      <form class="flex gap-2" @submit.prevent="addOffline">
-        <input v-model="nickname" class="input" :placeholder="t.settings.nickname" maxlength="16" :aria-label="t.settings.nickname" />
-        <button class="btn" type="submit" :disabled="!nickname.trim()">{{ t.account.playOffline }}</button>
+      <form @submit.prevent="addOffline">
+        <div class="flex gap-2">
+          <input ref="nameInput" v-model="nickname" class="input" :placeholder="t.settings.nickname" maxlength="16" :aria-label="t.settings.nickname" :aria-invalid="invalidName" :aria-describedby="invalidName ? 'setup-offline-name-error' : undefined" @input="invalidName = false" />
+          <button class="btn" type="submit" :disabled="adding || !nickname.trim()">{{ t.account.playOffline }}</button>
+        </div>
+        <p v-if="invalidName" id="setup-offline-name-error" class="mt-1 text-danger" role="alert">{{ t.account.invalidOfflineName }}</p>
       </form>
     </div>
     <AccountLoginDialog v-if="loginKind" :kind="loginKind" @close="loginClosed" />
