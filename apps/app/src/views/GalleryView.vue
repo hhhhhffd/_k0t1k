@@ -8,7 +8,6 @@ import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
 import SelectMenu from '../components/SelectMenu.vue'
 import MediaActions from '../components/MediaActions.vue'
-import MediaToolbar from '../components/MediaToolbar.vue'
 import ScreenshotEditor from '../components/ScreenshotEditor.vue'
 import VideoPlayer from '../components/VideoPlayer.vue'
 import VideoThumbnail from '../components/VideoThumbnail.vue'
@@ -22,7 +21,8 @@ const type = ref('all')
 const instance = ref('all')
 const selected = ref<MediaItem | null>(null)
 const preview = ref<MediaItem | null>(null)
-const editing = ref<MediaItem | null>(null)
+const editing = computed(() => api.nativeScreenshotEditorAvailable && preview.value?.kind === 'image' ? preview.value : null)
+const editor = ref<InstanceType<typeof ScreenshotEditor> | null>(null)
 const previewPanel = ref<HTMLElement | null>(null)
 const typeOptions = computed(() => [
   { value: 'all', label: t.gallery.allTypes },
@@ -58,23 +58,19 @@ async function load() {
   finally { loading.value = false }
 }
 function select(item: MediaItem) {
-  if (editing.value) return
-  selected.value = item
-  if (preview.value && preview.value.path !== item.path) preview.value = item
+  const apply = () => {
+    selected.value = item
+    if (preview.value && preview.value.path !== item.path) preview.value = item
+  }
+  if (editor.value && preview.value?.path !== item.path) editor.value.confirmChange(apply)
+  else apply()
 }
 async function view(item: MediaItem) {
-  if (editing.value) return
-  const wasOpen = !!preview.value
-  select(item)
-  if (wasOpen) return
+  if (preview.value) { select(item); return }
+  selected.value = item
   preview.value = item
   await nextTick()
   previewPanel.value?.scrollIntoView({ block: 'nearest' })
-}
-async function edit(item: MediaItem) {
-  if (editing.value || item.kind !== 'image') return
-  await view(item)
-  editing.value = item
 }
 function openSelected() { if (preview.value) void tasks.guard(() => api.openMedia(preview.value!)) }
 function openShared(source: 'sharedScreenshots' | 'sharedVideos') { void tasks.guard(() => api.openMediaFolder(source)) }
@@ -94,12 +90,12 @@ onMounted(load)
       <SelectMenu v-model="instance" class="w-44" :options="instanceOptions" :aria-label="t.gallery.allInstances" />
     </div>
     <div v-if="preview" ref="previewPanel" class="card flex flex-col gap-3 p-3">
-      <div class="flex flex-wrap items-center gap-2">
+      <div v-if="!editing" class="flex flex-wrap items-center gap-2">
         <span class="min-w-24 flex-1 truncate font-semibold">{{ preview.fileName }}</span>
-        <MediaToolbar v-if="!editing" :item="preview" :shared="preview.instanceId === null" @preview="view(preview)" @edit="edit(preview)" @changed="changed" />
-        <button v-if="!editing" class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
+        <MediaActions inline :item="preview" :shared="preview.instanceId === null" @changed="changed" />
+        <button class="btn btn-icon" :aria-label="t.common.close" @click="preview = null"><X :size="16" /></button>
       </div>
-      <ScreenshotEditor v-if="editing" :item="editing" inline @close="editing = null" @saved="load" />
+      <ScreenshotEditor v-if="editing" :key="editing.path" ref="editor" :item="editing" inline @close="preview = null" @saved="load" @changed="changed" />
       <img v-else-if="preview.kind === 'image'" :src="api.fileUrl(preview.path)" :alt="preview.fileName" class="max-h-[65vh] w-full object-contain" />
       <VideoPlayer v-else :key="preview.path" :src="api.fileUrl(preview.path)" :title="preview.fileName" @open-external="openSelected" />
     </div>
@@ -116,6 +112,6 @@ onMounted(load)
         </button>
       </li>
     </ul>
-    <MediaActions v-if="context" :item="context.item" :x="context.x" :y="context.y" :shared="context.item.instanceId === null" @close="context = null" @preview="view(context!.item)" @edit="edit(context!.item)" @changed="changed" />
+    <MediaActions v-if="context" :item="context.item" :x="context.x" :y="context.y" :shared="context.item.instanceId === null" @close="context = null" @edit="view(context!.item)" @changed="changed" />
   </section>
 </template>

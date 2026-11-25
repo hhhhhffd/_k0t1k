@@ -5,10 +5,10 @@ import * as api from '../../api/commands'
 import type { Screenshot } from '../../api/types'
 import { t } from '../../i18n'
 import { formatBytes, formatRelative } from '../../utils/format'
-import MediaToolbar from '../MediaToolbar.vue'
+import MediaActions from '../MediaActions.vue'
 
 const props = defineProps<{ shots: Screenshot[]; index: number; instanceId: string; editing: boolean; shared: boolean }>()
-const emit = defineEmits<{ close: []; 'update:index': [index: number]; edit: [shot: Screenshot]; delete: [shot: Screenshot]; changed: [] }>()
+const emit = defineEmits<{ close: []; 'update:index': [index: number]; delete: [shot: Screenshot]; changed: [] }>()
 
 const shot = computed(() => props.shots[props.index])
 const step = (delta: number) => {
@@ -38,7 +38,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             {{ index + 1 }} / {{ shots.length }} · {{ formatBytes(shot.size) }} · {{ formatRelative(new Date(shot.modified).toISOString()) }}
           </p>
         </div>
-        <MediaToolbar v-if="!editing" :item="{ source: 'screenshots', instanceId, fileName: shot.fileName, path: shot.path }" :shared="shared" @edit="emit('edit', shot)" @changed="emit('changed')" />
+        <template v-if="editing && shots.length > 1">
+          <button class="btn btn-ghost btn-icon text-white" :aria-label="t.shots.previous" @click="step(-1)"><ChevronLeft :size="20" /></button>
+          <button class="btn btn-ghost btn-icon text-white" :aria-label="t.shots.next" @click="step(1)"><ChevronRight :size="20" /></button>
+        </template>
+        <MediaActions v-if="!editing" inline :item="{ source: 'screenshots', instanceId, fileName: shot.fileName, path: shot.path }" :shared="shared" @changed="emit('changed')" />
         <button v-if="!editing" class="btn btn-ghost btn-icon text-white" :aria-label="t.common.closeLabel" @click="emit('close')"><X :size="18" /></button>
       </header>
       <div v-if="editing" class="min-h-0 flex-1 overflow-auto px-4 pb-4"><slot name="editor" /></div>

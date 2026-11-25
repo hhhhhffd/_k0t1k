@@ -9,6 +9,7 @@ import { useTasksStore } from '../stores/tasks'
 import { errorMessage } from '../utils/format'
 import { loadScreenshotImage } from '../utils/screenshotImage'
 import { boundsBetween, hitMark, markBounds, translateMark, type Bounds, type DrawTool, type Mark, type Point } from '../utils/screenshotEditor'
+import MediaActions from './MediaActions.vue'
 import ModalDialog from './ModalDialog.vue'
 
 type EditItem = { source: MediaSource; instanceId: string | null; fileName: string; path: string }
@@ -18,8 +19,8 @@ type Gesture = { pointer: number; start: Point; end: Point } & (
   { mode: 'draw'; mark: Mark } | { mode: 'move'; index: number; original: Mark } | { mode: 'crop' }
 )
 
-const props = defineProps<{ item: EditItem; inline?: boolean }>()
-const emit = defineEmits<{ close: []; saved: [fileName: string] }>()
+const props = defineProps<{ item: EditItem; inline?: boolean; shared?: boolean }>()
+const emit = defineEmits<{ close: []; saved: [fileName: string]; changed: [] }>()
 const tasks = useTasksStore()
 const tools = [
   { kind: 'select', icon: MousePointer2 }, { kind: 'crop', icon: Crop },
@@ -48,6 +49,7 @@ const error = ref('')
 const loading = ref(true)
 const busy = ref(false)
 const discard = ref(false)
+let discardAction: (() => void) | null = null
 const textInput = ref<HTMLInputElement | null>(null)
 let observer: ResizeObserver | undefined
 let keepActive: ReturnType<typeof setInterval> | undefined
@@ -148,6 +150,46 @@ function draftMarks(state: Snapshot) {
   return state.marks
 }
 
+// Feedback while dragging; the committed shape is still rendered by Rust.
+function paintDraft(ctx: CanvasRenderingContext2D, mark: Mark, crop: Bounds) {
+  const first = mark.points[0]
+  const last = mark.points[mark.points.length - 1]
+  if (!first || !last) return
+  const box = boundsBetween(first, last)
+  const x = box.x - crop.x, y = box.y - crop.y
+  ctx.save()
+  ctx.strokeStyle = mark.color
+  ctx.lineWidth = Math.max(1, mark.width)
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  if (mark.kind === 'rectangle' || mark.kind === 'blur' || mark.kind === 'pixelate') {
+    if (mark.kind !== 'rectangle') ctx.setLineDash([6, 4])
+    ctx.strokeRect(x, y, box.width, box.height)
+  } else if (mark.kind === 'ellipse') {
+    ctx.beginPath()
+    ctx.ellipse(x + box.width / 2, y + box.height / 2, box.width / 2, box.height / 2, 0, 0, Math.PI * 2)
+    ctx.stroke()
+  } else if (mark.kind === 'redact') {
+    ctx.fillStyle = '#000000'
+    ctx.fillRect(x, y, box.width, box.height)
+  } else {
+    if (mark.kind === 'highlight') ctx.globalAlpha = 96 / 255
+    ctx.beginPath()
+    ctx.moveTo(first.x - crop.x, first.y - crop.y)
+    for (const point of mark.points.slice(1)) ctx.lineTo(point.x - crop.x, point.y - crop.y)
+    if (mark.kind === 'arrow' && (last.x !== first.x || last.y !== first.y)) {
+      const angle = Math.atan2(last.y - first.y, last.x - first.x)
+      const size = Math.max(12, mark.width * 4)
+      for (const offset of [-0.55, 0.55]) {
+        ctx.moveTo(last.x - crop.x, last.y - crop.y)
+        ctx.lineTo(last.x - crop.x - size * Math.cos(angle + offset), last.y - crop.y - size * Math.sin(angle + offset))
+      }
+    }
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
 function queuePaint() {
   if (repaint) return
   repaint = requestAnimationFrame(() => {
@@ -156,27 +198,17 @@ function queuePaint() {
     const image = preview.value
     const target = canvas.value
     if (!state || !image || !target || previewState.value !== state) return
-    target.width = image.width
-    target.height = image.height
+    if (target.width !== image.width) target.width = image.width
+    if (target.height !== image.height) target.height = image.height
     const ctx = target.getContext('2d')
     if (!ctx) return
+    ctx.resetTransform()
+    ctx.clearRect(0, 0, target.width, target.height)
     ctx.drawImage(image, 0, 0)
     ctx.scale(image.width / state.crop.width, image.height / state.crop.height)
     const marks = draftMarks(state)
     const drag = gesture.value
-    if (drag?.mode === 'draw') {
-      ctx.save()
-      ctx.strokeStyle = drag.mark.color
-      ctx.lineWidth = Math.max(1, drag.mark.width)
-      ctx.lineCap = 'round'
-      ctx.lineJoin = 'round'
-      ctx.beginPath()
-      const first = drag.mark.points[0]!
-      ctx.moveTo(first.x - state.crop.x, first.y - state.crop.y)
-      for (const point of drag.mark.points.slice(1)) ctx.lineTo(point.x - state.crop.x, point.y - state.crop.y)
-      ctx.stroke()
-      ctx.restore()
-    }
+    if (drag?.mode === 'draw') paintDraft(ctx, drag.mark, state.crop)
     const bounds = drag?.mode === 'crop'
       ? boundsBetween(drag.start, drag.end)
       : tool.value === 'select' && selected.value !== null && marks[selected.value]
@@ -242,7 +274,7 @@ function pointerDown(event: PointerEvent) {
   if (!point) return
   const state = current.value
   const kind = tool.value
-  discard.value = false
+  cancelDiscard()
   if (kind === 'text' && !text.value.trim()) {
     textInput.value?.focus()
     return
@@ -338,17 +370,31 @@ async function output(copy: boolean) {
   finally { busy.value = false }
 }
 
-function requestClose() {
-  if (busy.value) return
-  if (dirty.value) discard.value = true
-  else emit('close')
+function confirmChange(action: () => void) {
+  if (busy.value || gesture.value) return
+  if (!dirty.value) { action(); return }
+  discardAction = action
+  discard.value = true
 }
+function cancelDiscard() {
+  discardAction = null
+  discard.value = false
+}
+function acceptDiscard() {
+  const action = discardAction
+  cancelDiscard()
+  action?.()
+}
+function requestClose() { confirmChange(() => emit('close')) }
+defineExpose({ confirmChange })
 onBeforeRouteLeave(() => {
   if (!busy.value && !dirty.value) return true
   requestClose()
   return false
 })
 function onKey(event: KeyboardEvent) {
+  const modal = document.querySelector('[role="dialog"][aria-modal="true"]')
+  if (modal && !modal.contains(viewport.value)) return
   if (event.key === 'Tab') {
     if (props.inline) return
     const dialog = viewport.value?.closest('[role="dialog"]')
@@ -367,15 +413,19 @@ function onKey(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.stopImmediatePropagation()
-    if (discard.value) discard.value = false
+    if (gesture.value) gesture.value = null
+    else if (discard.value) cancelDiscard()
     else requestClose()
     return
   }
-  const target = event.target as HTMLElement | null
-  if (discard.value || target?.closest('input,textarea,select,[contenteditable]')) return
-  const key = event.key.toLowerCase()
-  const command = event.ctrlKey || event.metaKey
-  if (command && ['z', 'y', 's', 'c'].includes(key)) {
+  const target = event.target instanceof Element ? event.target : null
+  if (discard.value || event.isComposing || target?.closest('input:not([type="range"]):not([type="color"]),textarea,select,[contenteditable]:not([contenteditable="false"])')) return
+  const shortcuts = ['z', 'y', 's', 'c']
+  const logicalKey = event.key.toLowerCase()
+  // Non-Latin layouts change `key` (for example Z becomes Я), but not the physical code.
+  const key = shortcuts.includes(logicalKey) ? logicalKey : /^Key[ZYSC]$/.test(event.code) ? event.code.slice(3).toLowerCase() : ''
+  const command = (event.ctrlKey || event.metaKey) && !event.altKey
+  if (command && shortcuts.includes(key)) {
     event.preventDefault()
     event.stopImmediatePropagation()
     if (key === 'z' && !event.shiftKey) undo()
@@ -417,6 +467,9 @@ onBeforeUnmount(() => {
       <h2 class="font-semibold">{{ t.editor.title }}</h2>
       <button class="btn btn-ghost" type="button" @click="requestClose">{{ t.common.close }}</button>
     </header>
+    <div class="shrink-0 border-b border-line px-3 py-2">
+      <MediaActions inline :item="item" :shared="shared || item.instanceId === null" :protect-original="dirty || busy || !!gesture" @changed="emit('changed')" />
+    </div>
     <div class="flex shrink-0 flex-wrap items-center gap-1 border-b border-line p-2" role="group" :aria-label="t.editor.toolbar">
       <button v-for="entry in tools" :key="entry.kind" type="button" class="btn btn-ghost btn-icon"
         :class="tool === entry.kind ? '!bg-accent/15 !text-accent' : ''" :title="t.editor.tools[entry.kind]"
@@ -456,8 +509,8 @@ onBeforeUnmount(() => {
       <p v-if="discard" class="mr-auto self-center text-warn" role="status">{{ t.editor.unsaved }}</p>
       <p v-else class="mr-auto min-w-0 self-center truncate text-muted" :title="item.fileName">{{ item.fileName }}<template v-if="current"> · {{ current.crop.width }} × {{ current.crop.height }}</template></p>
       <template v-if="discard">
-        <button class="btn" @click="discard = false">{{ t.common.cancel }}</button>
-        <button class="btn btn-danger" @click="emit('close')">{{ t.editor.discard }}</button>
+        <button class="btn" @click="cancelDiscard">{{ t.common.cancel }}</button>
+        <button class="btn btn-danger" @click="acceptDiscard">{{ t.editor.discard }}</button>
       </template>
       <template v-else>
         <button class="btn" :disabled="!current || busy || !!gesture || previewPending || previewState !== current" @click="output(true)"><Copy :size="15" />{{ t.editor.copy }}</button>

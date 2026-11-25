@@ -1,8 +1,8 @@
 // Source dictionary. `ru.ts` is typed against it, so a missing or extra key there is a type error.
 // No i18n library on purpose; see `index.ts` for how `t` is switched.
 export const en = {
-  mediaMenu: { view: 'View and edit', clipboard: 'Clipboard', file: 'File', more: 'More actions' },
-  gallery: { openWith: 'Open with…', copyFile: 'Copy file', cutFile: 'Cut file', preview: 'Open', reveal: 'Show in folder', rename: 'Rename', renameInvalid: 'Enter a plain file name with a valid extension.', deleteConfirm: 'Delete this file?', sharedDelete: 'This file is shared and will be removed for all instances.', title: 'Gallery', allTypes: 'All media', images: 'Screenshots', videos: 'Videos', allInstances: 'All instances', shared: 'Shared', openScreenshots: 'Shared screenshots folder', openVideos: 'Shared videos folder', empty: 'No media found. Screenshots and existing videos will appear here.', error: 'Could not load the gallery.', retry: 'Try again', open: 'Open externally', playbackSpeed: 'Playback speed', buffering: 'Buffering…', videoError: 'This video cannot be played here. Open it in an external player.' },
+  mediaMenu: { view: 'View and edit', clipboard: 'Clipboard', file: 'File' },
+  gallery: { openWith: 'Open with…', copyFile: 'Copy file', cutFile: 'Cut file', reveal: 'Show in folder', rename: 'Rename', renameInvalid: 'Enter a plain file name with a valid extension.', deleteConfirm: 'Delete this file?', sharedDelete: 'This file is shared and will be removed for all instances.', title: 'Gallery', allTypes: 'All media', images: 'Screenshots', videos: 'Videos', allInstances: 'All instances', shared: 'Shared', openScreenshots: 'Shared screenshots folder', openVideos: 'Shared videos folder', empty: 'No media found. Screenshots and existing videos will appear here.', error: 'Could not load the gallery.', retry: 'Try again', open: 'Open externally', playbackSpeed: 'Playback speed', buffering: 'Buffering…', videoError: 'This video cannot be played here. Open it in an external player.' },
   editor: {
     open: 'Edit', copyOriginal: 'Copy original', originalCopied: 'Original image copied',
     title: 'Screenshot editor', toolbar: 'Annotation tools', canvas: 'Screenshot canvas',
@@ -11,6 +11,7 @@ export const en = {
     zoom: 'Change zoom', fit: 'Fit', undo: 'Undo', redo: 'Redo', deleteMark: 'Delete annotation',
     copy: 'Copy image', saveCopy: 'Save PNG copy', copied: 'Image copied', saved: (name: string) => `Saved ${name}`,
     unsaved: 'There are changes that have not been saved or copied.', discard: 'Discard changes',
+    protectOriginal: 'Save or undo your edits before changing the original file.',
     loadFailed: 'Could not read the screenshot.', tooLarge: 'The screenshot is too large. The clipboard supports up to 24 megapixels.',
     encodeFailed: 'Could not create the image.', copyUnavailable: 'Image clipboard is not available here.',
   },

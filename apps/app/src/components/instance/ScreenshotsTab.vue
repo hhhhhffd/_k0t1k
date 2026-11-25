@@ -1,12 +1,11 @@
 <script setup lang="ts">
-import { FolderOpen, Pencil, Trash2 } from '@lucide/vue'
+import { FolderOpen, Trash2 } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import * as api from '../../api/commands'
 import type { Screenshot } from '../../api/types'
 import { t } from '../../i18n'
 import { useTasksStore } from '../../stores/tasks'
 import { formatBytes, formatRelative } from '../../utils/format'
-import type { ScreenshotImage } from '../../utils/screenshotImage'
 import { useMarquee } from '../../utils/useMarquee'
 import { useViewMode } from '../../utils/useViewMode'
 import ConfirmDialog from '../ConfirmDialog.vue'
@@ -22,7 +21,8 @@ const tasks = useTasksStore()
 const shots = ref<Screenshot[]>([])
 const loading = ref(true)
 const viewing = ref<number | null>(null)
-const editing = ref<ScreenshotImage | null>(null)
+const editing = computed(() => api.nativeScreenshotEditorAvailable && viewing.value !== null ? shots.value[viewing.value] : null)
+const editor = ref<{ confirmChange: (action: () => void) => void } | null>(null)
 const deleting = ref<Screenshot[]>([])
 const view = useViewMode('screenshots', 'tiles')
 const selected = ref(new Set<string>())
@@ -57,7 +57,7 @@ function onShotClick(index: number, e: MouseEvent) {
 }
 let anchor: number | null = null
 function onKey(e: KeyboardEvent) {
-  if (editing.value) return
+  if (viewing.value !== null) return
   if (e.code === 'KeyA' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
     selected.value = new Set(shots.value.map((s) => s.fileName))
@@ -80,12 +80,14 @@ onMounted(load)
 watch(() => props.instanceId, load)
 
 const openFolder = () => tasks.guard(() => api.openScreenshotsFolder(props.instanceId))
-function edit(shot: Screenshot) {
-  if (editing.value) return
-  const index = shots.value.findIndex((item) => item.fileName === shot.fileName)
-  if (index < 0) return
-  viewing.value = index
-  editing.value = mediaRef(shot)
+function changeShot(index: number) {
+  const change = () => { viewing.value = index }
+  if (editor.value) editor.value.confirmChange(change)
+  else change()
+}
+async function mediaChanged() {
+  viewing.value = null
+  await load()
 }
 async function reloadEdited() {
   const name = viewing.value !== null ? shots.value[viewing.value]?.fileName : null
@@ -116,7 +118,6 @@ async function confirmDelete() {
     </p>
     <div class="flex items-center gap-2">
       <span class="mr-auto text-faint">{{ t.shots.count(shots.length) }}</span>
-      <button v-if="api.nativeScreenshotEditorAvailable && selectedShots.length === 1" class="btn" :disabled="!!editing" @click="edit(selectedShots[0]!)"><Pencil :size="15" />{{ t.editor.open }}</button>
       <button v-if="selectedShots.length" class="btn btn-danger" @click="deleting = selectedShots">
         <Trash2 :size="15" />{{ t.common.delete }} ({{ selectedShots.length }})
       </button>
@@ -160,7 +161,7 @@ async function confirmDelete() {
       </ul>
     </div>
     <MarqueeBox :box="box" />
-    <MediaActions v-if="context" :item="mediaRef(context.shot)" :x="context.x" :y="context.y" :shared="shared" @close="context = null" @preview="viewing = context!.index" @edit="edit(context!.shot)" @changed="load" />
+    <MediaActions v-if="context" :item="mediaRef(context.shot)" :x="context.x" :y="context.y" :shared="shared" @close="context = null" @edit="viewing = context!.index" @changed="load" />
 
     <ScreenshotViewer
       v-if="viewing !== null"
@@ -168,15 +169,14 @@ async function confirmDelete() {
       :instance-id="instanceId"
       :shared="shared"
       :editing="!!editing"
-      @update:index="viewing = $event"
+      @update:index="changeShot"
       :shots="shots"
-      @edit="edit"
-      @changed="reloadEdited"
+      @changed="mediaChanged"
       @delete="deleting = [$event]"
       @close="viewing = null"
     >
       <template #editor>
-        <ScreenshotEditor v-if="editing" :item="editing" inline @close="editing = null" @saved="reloadEdited" />
+        <ScreenshotEditor v-if="editing" :key="`${instanceId}:${editing.path}`" ref="editor" :item="mediaRef(editing)" :shared="shared" inline @close="viewing = null" @saved="reloadEdited" @changed="mediaChanged" />
       </template>
     </ScreenshotViewer>
 
