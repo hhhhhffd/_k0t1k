@@ -11,7 +11,6 @@ import MemoryFields from '../components/fields/MemoryFields.vue'
 import WindowFields from '../components/fields/WindowFields.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import AiSettings from '../components/AiSettings.vue'
-import ModWorkshop from '../components/ModWorkshop.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import ThemeEditor from '../components/ThemeEditor.vue'
@@ -361,10 +360,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
 
     <div class="flex min-w-0 max-w-5xl flex-1 flex-col gap-4">
       <h2 class="text-[17px] font-bold">{{ t.settings.sections[section] }}</h2>
-      <template v-if="section === 'ai'">
-        <AiSettings />
-        <ModWorkshop v-if="isTauri" />
-      </template>
+      <AiSettings v-if="section === 'ai'" />
 
       <template v-if="section === 'java'">
         <section class="card flex flex-col gap-3 p-4">

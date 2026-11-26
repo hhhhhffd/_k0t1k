@@ -22,6 +22,8 @@ export const kindOfTab = (tab: InstanceTab) => (tab === 'mods' || tab === 'resou
 
 <script setup lang="ts">
 import type { Instance } from '../../api/types'
+import { isTauri } from '../../api/commands'
+import ModWorkshop from '../ModWorkshop.vue'
 import { t } from '../../i18n'
 import { clientOf } from '../../utils/format'
 import GameOptionsTab from './GameOptionsTab.vue'
@@ -49,6 +51,7 @@ function sharedNote(tab: InstanceTab) {
   <p v-if="tab === 'mods' && clientOf(instance)" class="mb-3 rounded-lg border border-line bg-raised px-3 py-2 text-[12.5px] text-muted">
     {{ t.client.modsNote(clientOf(instance)!.label) }}
   </p>
+  <ModWorkshop v-if="tab === 'mods' && isTauri" class="mb-3" />
   <ResourceList
     v-if="tab === 'mods' || tab === 'resourcepacks' || tab === 'shaders'"
     :key="`${instance.id}-${tab}-${listKey}`"
