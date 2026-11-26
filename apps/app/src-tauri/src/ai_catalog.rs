@@ -54,7 +54,7 @@ pub async fn ai_catalog_query(
         },
     ];
     let result =
-        crate::ai::ask_with_destination(&state, &destination, &model, &messages, 64).await?;
+        crate::ai::ask_with_destination(&state, &destination, &model, &messages, 64, None).await?;
     keywords(&result)
 }
 

@@ -171,7 +171,7 @@
  */
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type {
-  AiSettings, AiModelInfo, AiCrashPreview, AiModpackPlan,
+  AiSettings, AiModelInfo, AiCrashPreview, AiModpackPlan, WorkshopInfo, WorkshopOrigin, WorkshopTarget,
   Account,
   AddFilesReport,
   AvailableUpdate,
@@ -602,6 +602,13 @@ export async function onDragDrop(cb: (event: DragDropEvent) => void): Promise<Un
 
 export const planAiModpack = (destination: string, model: string, phrase: string, minecraftVersion: string, loader: 'fabric' | 'quilt' | 'forge' | 'neoforge') =>
   call<AiModpackPlan>('plan_ai_modpack', { destination, model, phrase, minecraftVersion, loader })
+export const workshopStatus = () => call<WorkshopInfo | null>('workshop_status')
+export const workshopImport = () => call<WorkshopInfo | null>('workshop_import')
+export const workshopGenerate = (destination: string, model: string, description: string, target: WorkshopTarget) => call<WorkshopInfo>('workshop_generate', { destination, model, description, target })
+export const workshopBuild = (ticket: number, target: WorkshopTarget) => call<WorkshopInfo>('workshop_build', { ticket, target })
+export const workshopExport = (ticket: number, target: WorkshopTarget) => call<boolean>('workshop_export', { ticket, target })
+export const workshopOrigin = (ticket: number) => call<{ matches: WorkshopOrigin[]; errors: string[] }>('workshop_origin', { ticket })
+export const workshopClear = () => call<void>('workshop_clear')
 export const getAiSettings = () => call<AiSettings>('get_ai_settings')
 export const listAiModels = () => call<AiModelInfo[]>('list_ai_models')
 export const aiOpenaiLogin = () => call<AiSettings>('ai_openai_login')

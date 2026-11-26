@@ -42,6 +42,7 @@ mod update;
 mod versions;
 mod window;
 mod worlds;
+mod workshop;
 
 use tauri::{Manager, RunEvent, WindowEvent};
 
@@ -61,6 +62,7 @@ pub fn run() {
     }
     tauri::Builder::default()
         .manage(onboarding::PendingReport::new(report))
+        .manage(std::sync::Mutex::new(workshop::Workshop::default()))
         // Registered first, as the plugin requires. A second launch shows the running launcher; it
         // keeps its state in a named mutex and a hidden window (Windows) or the session bus (Linux).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| window::open(app)))
@@ -118,6 +120,13 @@ pub fn run() {
             ai::analyze_ai_crash,
             ai_catalog::ai_catalog_query,
             ai_modpack::plan_ai_modpack,
+            workshop::workshop_status,
+            workshop::workshop_generate,
+            workshop::workshop_import,
+            workshop::workshop_origin,
+            workshop::workshop_build,
+            workshop::workshop_export,
+            workshop::workshop_clear,
             instances::list_instances,
             instances::create_instance,
             instances::rename_instance,

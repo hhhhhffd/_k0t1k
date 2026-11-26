@@ -169,7 +169,22 @@ impl Sender {
 
     /// Sends exactly one non-streaming request; no provider error body is exposed.
     pub async fn send(&self, request: &ChatRequest<'_>) -> Result<String, ChatError> {
-        let body = request_body(self.provider, request)?;
+        self.send_with_schema(request, None).await
+    }
+
+    /// Ollama's local structured-output mode. Other providers keep their normal request format.
+    pub async fn send_with_schema(
+        &self,
+        request: &ChatRequest<'_>,
+        schema: Option<&Value>,
+    ) -> Result<String, ChatError> {
+        let mut body = request_body(self.provider, request)?;
+        if self.provider == Provider::Ollama
+            && let Some(schema) = schema
+        {
+            body["format"] = schema.clone();
+            body["options"] = json!({"temperature": 0, "num_predict": request.max_tokens});
+        }
         let builder = self.client.post(self.endpoint.clone()).json(&body);
         let value = self.json_response(self.auth(builder)).await?;
         response_text(self.provider, &value)

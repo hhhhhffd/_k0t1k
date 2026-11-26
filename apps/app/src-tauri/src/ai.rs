@@ -437,6 +437,7 @@ async fn send(
     model: String,
     messages: &[Message],
     max_tokens: u32,
+    schema: Option<&serde_json::Value>,
 ) -> CommandResult<String> {
     let request = ChatRequest {
         model: &model,
@@ -445,7 +446,7 @@ async fn send(
     };
     let answer = match sender {
         Sender::Direct(sender) => sender
-            .send(&request)
+            .send_with_schema(&request, schema)
             .await
             .map_err(|error| AppError::new(error.to_string()))?,
         Sender::OpenAi(token, proxy) => k0t1k_core::ai::openai_oauth::send(&token, &request, proxy)
@@ -464,6 +465,7 @@ pub(crate) async fn ask_with_destination(
     approved_model: &str,
     messages: &[Message],
     max_tokens: u32,
+    schema: Option<&serde_json::Value>,
 ) -> CommandResult<String> {
     let (sender, model, key) = {
         let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
@@ -475,7 +477,9 @@ pub(crate) async fn ask_with_destination(
         let (sender, model) = ai.sender()?;
         (sender, model, ai.credential().map(str::to_owned))
     };
-    let answer = send(sender, model, messages, max_tokens).await?;
+    // Ollama Cloud does not support constrained decoding, including when reached via a local daemon.
+    let schema = schema.filter(|_| is_loopback(destination));
+    let answer = send(sender, model, messages, max_tokens, schema).await?;
     Ok(mask_key(answer, key.as_deref()))
 }
 
@@ -494,6 +498,7 @@ pub async fn ai_test_connection(state: State<'_, AppState>) -> CommandResult<()>
             content: "Reply OK.".into(),
         }],
         32,
+        None,
     )
     .await?;
     Ok(())
@@ -614,7 +619,7 @@ pub async fn analyze_ai_crash(
             content: preview.text,
         },
     ];
-    let answer = send(sender, model, &messages, 1024).await?;
+    let answer = send(sender, model, &messages, 1024, None).await?;
     Ok(mask_key(mask_secrets(&answer, &secrets), key.as_deref()))
 }
 

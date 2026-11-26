@@ -108,7 +108,7 @@ pub async fn plan_ai_modpack(
         },
     ];
     let answer =
-        crate::ai::ask_with_destination(&state, &destination, &model, &messages, 512).await?;
+        crate::ai::ask_with_destination(&state, &destination, &model, &messages, 512, Some(&serde_json::json!({"type":"array","items":{"type":"string"},"maxItems":MAX_CANDIDATES}))).await?;
     let slugs = candidates(&answer)?;
     tokio::time::timeout(
         std::time::Duration::from_secs(30),
