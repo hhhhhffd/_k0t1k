@@ -121,10 +121,12 @@ const proxyType = computed({
     if (endpoint) proxyDraft.value.endpoint = `${kind}://${endpoint}`
   },
 })
+const draftEndpoint = computed(() => {
+  const raw = proxyDraft.value.endpoint
+  return raw && !raw.includes('://') ? `${proxyType.value}://${raw}` : raw
+})
 function normalizeProxyUrl() {
-  if (proxyDraft.value.endpoint && !proxyDraft.value.endpoint.includes('://')) {
-    proxyDraft.value.endpoint = `${proxyType.value}://${proxyDraft.value.endpoint}`
-  }
+  proxyDraft.value.endpoint = draftEndpoint.value
 }
 function validProxy(endpoint: string, enabled: boolean) {
   if (!endpoint && !enabled) return true
@@ -139,8 +141,8 @@ function validProxy(endpoint: string, enabled: boolean) {
 async function persistProxy(revision: number, enabled?: boolean) {
   const committed = s.value?.proxy
   if (!committed) return false
-  const { endpoint: rawEndpoint, passToMinecraft } = proxyDraft.value
-  const endpoint = rawEndpoint && !rawEndpoint.includes('://') ? `${proxyType.value}://${rawEndpoint}` : rawEndpoint
+  const { passToMinecraft } = proxyDraft.value
+  const endpoint = draftEndpoint.value
   const valid = validProxy(endpoint, enabled ?? committed.enabled)
   try {
     if (valid) {
@@ -187,16 +189,23 @@ const authEndpoint = ref('')
 const proxyUsername = ref('')
 const proxyPassword = ref('')
 const savingProxyAuth = ref(false)
-const authenticatedProxy = computed(() => !!authEndpoint.value && s.value?.proxy.endpoint === authEndpoint.value)
+const authenticatedProxy = computed(() => !!authEndpoint.value && s.value?.proxy.endpoint === authEndpoint.value && draftEndpoint.value === authEndpoint.value)
+let authRevision = 0
 
-async function checkProxyAuth() {
-  const endpoint = s.value?.proxy.endpoint ?? ''
+watch(draftEndpoint, () => {
+  // An unsaved password belongs to the address it was entered for.
+  proxyUsername.value = ''
+  proxyPassword.value = ''
+}, { flush: 'sync' })
+watch([section, () => s.value?.proxy.endpoint], async ([id, endpoint]) => {
+  const revision = ++authRevision
+  authEndpoint.value = ''
+  if (id !== 'network' || endpoint === undefined) return
   const status = await tasks.guard(proxyAuthStatus)
-  if (!status) return
+  if (!status || revision !== authRevision) return
   authSupported.value = status.supported
-  if (s.value?.proxy.endpoint === endpoint) authEndpoint.value = status.configured ? endpoint : ''
-}
-watch(section, (id) => { if (id === 'network') void checkProxyAuth() }, { immediate: true })
+  authEndpoint.value = status.configured ? endpoint : ''
+}, { immediate: true })
 
 async function updateProxyAuth(clear = false) {
   if (savingProxyAuth.value || !s.value) return
@@ -214,6 +223,7 @@ async function updateProxyAuth(clear = false) {
       return true
     })
     if (done) {
+      ++authRevision
       authEndpoint.value = clear ? '' : endpoint
       proxyUsername.value = ''
       proxyPassword.value = ''
@@ -416,20 +426,20 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-[9rem_1fr]">
           <div class="flex flex-col gap-1">
             <span class="font-medium">{{ t.settings.proxyType }}</span>
-            <SelectMenu v-model="proxyType" :options="proxyTypes" :aria-label="t.settings.proxyType" />
+            <SelectMenu v-model="proxyType" :options="proxyTypes" :aria-label="t.settings.proxyType" :disabled="savingProxyAuth" />
           </div>
           <label class="flex flex-col gap-1">
             <span class="font-medium">{{ t.settings.proxyEndpoint }}</span>
-            <input v-model.trim="proxyDraft.endpoint" @blur="normalizeProxyUrl" class="input font-mono" :placeholder="`${proxyType}://127.0.0.1:7890`" autocomplete="off" spellcheck="false" />
+            <input v-model.trim="proxyDraft.endpoint" :disabled="savingProxyAuth" :aria-invalid="proxyError === t.settings.proxyInvalid" :aria-describedby="proxyError ? 'proxy-error' : undefined" @blur="normalizeProxyUrl" class="input font-mono" :placeholder="`${proxyType}://127.0.0.1:7890`" autocomplete="off" spellcheck="false" />
           </label>
         </div>
         <p class="text-[12px] text-faint">{{ t.settings.proxyHint }}</p>
-        <p v-if="proxyError" role="alert" class="text-[12px] text-danger">{{ proxyError }}</p>
+        <p v-if="proxyError" id="proxy-error" role="alert" class="text-[12px] text-danger">{{ proxyError }}</p>
         <div v-if="authSupported" class="flex flex-col gap-2 rounded-lg border border-line p-3">
           <p class="font-medium">{{ t.settings.proxyAuthentication }} <span v-if="authenticatedProxy" class="badge badge-ok">{{ t.settings.proxyAuthSaved }}</span></p>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <label class="flex flex-col gap-1"><span>{{ t.settings.proxyUsername }}</span><input v-model="proxyUsername" autocomplete="off" class="input" /></label>
-            <label class="flex flex-col gap-1"><span>{{ t.settings.proxyPassword }}</span><input v-model="proxyPassword" type="password" autocomplete="new-password" class="input" /></label>
+            <label class="flex flex-col gap-1"><span>{{ t.settings.proxyUsername }}</span><input v-model="proxyUsername" :disabled="savingProxyAuth" autocomplete="off" class="input" /></label>
+            <label class="flex flex-col gap-1"><span>{{ t.settings.proxyPassword }}</span><input v-model="proxyPassword" :disabled="savingProxyAuth" type="password" autocomplete="new-password" class="input" /></label>
           </div>
           <div class="flex flex-wrap gap-2">
             <button class="btn" :disabled="savingProxyAuth || !proxyDraft.endpoint || !proxyUsername || !proxyPassword" @click="updateProxyAuth()">{{ t.settings.saveProxyAuth }}</button>
@@ -438,7 +448,7 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
           <p class="text-[12px] text-faint">{{ t.settings.proxyAuthHint }}</p>
         </div>
         <label class="flex items-start gap-3">
-          <input v-model="proxyDraft.passToMinecraft" type="checkbox" :disabled="!s.proxy.enabled || authenticatedProxy" />
+          <input :checked="s.proxy.enabled && !authenticatedProxy && proxyDraft.passToMinecraft" type="checkbox" :disabled="!s.proxy.enabled || authenticatedProxy || savingProxyAuth" @change="proxyDraft.passToMinecraft = ($event.target as HTMLInputElement).checked" />
           <span><span class="block font-medium">{{ t.settings.proxyMinecraft }}</span><span class="text-[12px] text-faint">{{ t.settings.proxyMinecraftHint }}</span></span>
         </label>
         <p class="text-[12px] text-muted">{{ t.settings.proxyRestart }}</p>
