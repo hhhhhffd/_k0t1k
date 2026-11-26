@@ -103,6 +103,17 @@ impl Sender {
         api_key: Option<String>,
         timeout: Duration,
     ) -> Result<Self, ChatError> {
+        Self::with_proxy(provider, endpoint, api_key, timeout, None)
+    }
+
+    /// A configured proxy is used only for remote providers, never for a local daemon.
+    pub fn with_proxy(
+        provider: Provider,
+        endpoint: &str,
+        api_key: Option<String>,
+        timeout: Duration,
+        proxy: Option<reqwest::Proxy>,
+    ) -> Result<Self, ChatError> {
         let url = reqwest::Url::parse(endpoint)
             .map_err(|_| ChatError::Configuration("invalid endpoint"))?;
         let host = url.host_str().unwrap_or_default();
@@ -134,6 +145,8 @@ impl Sender {
             .timeout(timeout);
         if loopback {
             builder = builder.no_proxy();
+        } else if let Some(proxy) = proxy {
+            builder = builder.proxy(proxy);
         }
         if host == "localhost" {
             use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -372,7 +385,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sends_nonstreaming_request_with_auth() {
+    async fn remote_models_use_the_launcher_proxy() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy =
+            reqwest::Proxy::all(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut headers = String::new();
+            tokio::io::AsyncBufReadExt::read_line(
+                &mut tokio::io::BufReader::new(&mut socket),
+                &mut headers,
+            )
+            .await
+            .unwrap();
+            assert_eq!(headers, "CONNECT provider.invalid:443 HTTP/1.1\r\n");
+            socket
+                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        let sender = Sender::with_proxy(
+            Provider::Ollama,
+            "https://provider.invalid/api/chat",
+            None,
+            Duration::from_secs(3),
+            Some(proxy),
+        )
+        .unwrap();
+        assert!(sender.list_models().await.is_err());
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn loopback_chat_stays_direct_even_with_a_launcher_proxy() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!(
             "http://{}/v1/chat/completions",
@@ -417,11 +465,12 @@ mod tests {
             );
             socket.write_all(response.as_bytes()).await.unwrap();
         });
-        let sender = Sender::new(
+        let sender = Sender::with_proxy(
             Provider::OpenAiCompatible,
             &endpoint,
             Some("secret".into()),
             Duration::from_secs(3),
+            Some(reqwest::Proxy::all("http://127.0.0.1:1").unwrap()),
         )
         .unwrap();
         let messages = [Message {

@@ -107,6 +107,7 @@ pub struct AiCrashPreview {
 
 #[derive(Default)]
 pub struct AiState {
+    pub(crate) proxy: Option<reqwest::Proxy>,
     pub(crate) config: AiConfig,
     pub(crate) key: Option<String>,
     pub(crate) openai: Option<Session>,
@@ -296,11 +297,12 @@ impl AiState {
     }
 
     fn transport(&self, timeout: Duration) -> CommandResult<Transport> {
-        Transport::new(
+        Transport::with_proxy(
             self.config.provider.transport(),
             &self.config.endpoint,
             self.key.clone(),
             timeout,
+            self.proxy.clone(),
         )
         .map_err(|error| AppError::new(error.to_string()))
     }
@@ -313,7 +315,7 @@ impl AiState {
             session.expires > std::time::Instant::now()
                 && ai_openai::trusted_endpoint(self.config.provider, &self.config.endpoint)
         }) {
-            Sender::OpenAi(session.token.clone())
+            Sender::OpenAi(session.token.clone(), self.proxy.clone())
         } else {
             Sender::Direct(self.transport(Duration::from_secs(90))?)
         };
@@ -346,7 +348,7 @@ pub async fn list_ai_models(state: State<'_, AppState>) -> CommandResult<Vec<Mod
             session.expires > std::time::Instant::now()
                 && ai_openai::trusted_endpoint(ai.config.provider, &ai.config.endpoint)
         }) {
-            Sender::OpenAi(session.token.clone())
+            Sender::OpenAi(session.token.clone(), ai.proxy.clone())
         } else {
             Sender::Direct(ai.transport(Duration::from_secs(20))?)
         }
@@ -357,9 +359,11 @@ pub async fn list_ai_models(state: State<'_, AppState>) -> CommandResult<Vec<Mod
                 .list_models()
                 .await
                 .map_err(|error| AppError::new(error.to_string())),
-            Sender::OpenAi(token) => k0t1k_core::ai::openai_oauth::list_models(&token)
-                .await
-                .map_err(AppError::new),
+            Sender::OpenAi(token, proxy) => {
+                k0t1k_core::ai::openai_oauth::list_models(&token, proxy)
+                    .await
+                    .map_err(AppError::new)
+            }
         }
     })
     .await
@@ -422,7 +426,10 @@ pub fn save_ai_settings(
 
 enum Sender {
     Direct(Transport),
-    OpenAi(std::sync::Arc<k0t1k_core::ai::openai_oauth::AccessToken>),
+    OpenAi(
+        std::sync::Arc<k0t1k_core::ai::openai_oauth::AccessToken>,
+        Option<reqwest::Proxy>,
+    ),
 }
 
 async fn send(
@@ -441,7 +448,7 @@ async fn send(
             .send(&request)
             .await
             .map_err(|error| AppError::new(error.to_string()))?,
-        Sender::OpenAi(token) => k0t1k_core::ai::openai_oauth::send(&token, &request)
+        Sender::OpenAi(token, proxy) => k0t1k_core::ai::openai_oauth::send(&token, &request, proxy)
             .await
             .map_err(|_| invalid("OpenAI account request failed"))?,
     };

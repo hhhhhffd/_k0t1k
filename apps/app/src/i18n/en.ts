@@ -882,7 +882,7 @@ export const en = {
     saveProxyAuth: 'Save credentials',
     clearProxyAuth: 'Remove credentials',
     proxyAuthHint: 'Windows encrypts these credentials for your account. Minecraft will not inherit an authenticated proxy.',
-    proxyRestart: 'Restart the launcher after saving to apply proxy changes. Update, plugin and AI requests may bypass this proxy.',
+    proxyRestart: 'Restart the launcher to apply the proxy to downloads and remote AI requests made by the launcher. Local Ollama connects directly. Your browser, Ollama itself, updates and plugins may use different settings.',
     proxyMinecraft: 'Pass proxy to Minecraft',
     proxyMinecraftHint: 'Sets Java HTTP(S) or SOCKS proxy properties for newly launched games only. Game server connections and arbitrary mods may not use them.',
     managed: 'Downloaded by the launcher',

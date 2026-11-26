@@ -306,6 +306,18 @@ impl ProxySettings {
         Ok(Some(url))
     }
 
+    /// The explicit launcher route, including credentials bound to this endpoint.
+    pub fn http_proxy(&self, auth: Option<&crate::proxy_auth::ProxyAuth>) -> Result<Option<reqwest::Proxy>> {
+        if !self.enabled { return Ok(None); }
+        let endpoint = self.endpoint()?.ok_or_else(|| Error::Other("Proxy endpoint is required".into()))?;
+        let mut proxy = reqwest::Proxy::all(endpoint.as_str()).map_err(|_| Error::Other("Cannot configure the proxy".into()))?;
+        if let Some(auth) = auth {
+            auth.validate()?;
+            proxy = proxy.basic_auth(&auth.username, &auth.password);
+        }
+        Ok(Some(proxy))
+    }
+
     pub fn jvm_args(&self) -> Result<Vec<String>> {
         if !self.enabled || !self.pass_to_minecraft { return Ok(Vec::new()); }
         let url = self.endpoint()?.ok_or_else(|| Error::Other("Proxy endpoint is required".into()))?;

@@ -124,6 +124,7 @@ impl Authorization {
         self,
         callback_url: &str,
         expected_subject: Option<&str>,
+        proxy: Option<reqwest::Proxy>,
     ) -> Result<AccessToken, String> {
         self.validate_callback(callback_url)?;
         let callback = reqwest::Url::parse(callback_url).map_err(|_| "invalid callback")?;
@@ -160,7 +161,7 @@ impl Authorization {
             (None, Some(actual)) if valid_id(&actual) => actual,
             _ => return Err("invalid callback client ID".into()),
         };
-        let client = client()?;
+        let client = client(proxy)?;
         let value = json_response(client.post(TOKEN).form(&[
             ("grant_type", "authorization_code"),
             ("client_id", &issued),
@@ -198,10 +199,14 @@ impl Authorization {
     }
 }
 
-fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+fn client(proxy: Option<reqwest::Proxy>) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(90))
+        .timeout(Duration::from_secs(90));
+    if let Some(proxy) = proxy {
+        builder = builder.proxy(proxy);
+    }
+    builder
         .build()
         .map_err(|_| "HTTP client initialization failed".into())
 }
@@ -321,12 +326,15 @@ fn verify_id_token(
 }
 
 /// Lists models available to the signed-in ChatGPT account.
-pub async fn list_models(token: &AccessToken) -> Result<Vec<ModelInfo>, String> {
+pub async fn list_models(
+    token: &AccessToken,
+    proxy: Option<reqwest::Proxy>,
+) -> Result<Vec<ModelInfo>, String> {
     if token.access_token.is_empty() {
         return Err("invalid access token".into());
     }
     let value = json_response(
-        client()?
+        client(proxy)?
             .get("https://api.openai.com/v1/models")
             .bearer_auth(&token.access_token),
     )
@@ -374,7 +382,11 @@ fn parse_models(value: &Value, token: &str) -> Result<Vec<ModelInfo>, String> {
 }
 
 /// Sends a text-only, stateless Responses request. No tools are enabled.
-pub async fn send(token: &AccessToken, request: &ChatRequest<'_>) -> Result<String, String> {
+pub async fn send(
+    token: &AccessToken,
+    request: &ChatRequest<'_>,
+    proxy: Option<reqwest::Proxy>,
+) -> Result<String, String> {
     if request.model.trim().is_empty()
         || request.messages.is_empty()
         || token.access_token.is_empty()
@@ -396,7 +408,7 @@ pub async fn send(token: &AccessToken, request: &ChatRequest<'_>) -> Result<Stri
     if !instructions.is_empty() {
         body["instructions"] = json!(instructions);
     }
-    let response = client()?
+    let response = client(proxy)?
         .post(RESPONSES)
         .bearer_auth(&token.access_token)
         .json(&body)
@@ -606,7 +618,7 @@ mod tests {
             socket.write_all(b"\r\n").await.unwrap();
             std::future::pending::<()>().await;
         });
-        let response = client()
+        let response = client(None)
             .unwrap()
             .get(format!("http://{address}"))
             .send()

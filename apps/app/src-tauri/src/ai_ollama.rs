@@ -162,11 +162,18 @@ pub async fn list_ai_ollama_cloud_models(
     if !matches!(account_status(&endpoint).await?, AccountStatus::Connected) {
         return Err(AppError::new("Sign in to Ollama Cloud first"));
     }
-    let sender = Sender::new(
+    let proxy = state
+        .ai
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .proxy
+        .clone();
+    let sender = Sender::with_proxy(
         Provider::Ollama,
         "https://ollama.com/api/chat",
         None,
         Duration::from_secs(15),
+        proxy,
     )
     .map_err(|_| AppError::new("Cannot initialize Ollama Cloud catalog"))?;
     let models = sender

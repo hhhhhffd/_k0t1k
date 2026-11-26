@@ -23,14 +23,8 @@ pub fn http_client_with_proxy(proxy: &crate::settings::ProxySettings) -> Result<
 
 pub fn http_client_with_proxy_auth(proxy: &crate::settings::ProxySettings, auth: Option<&crate::proxy_auth::ProxyAuth>) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder().user_agent(USER_AGENT);
-    if proxy.enabled {
-        let endpoint = proxy.endpoint()?.ok_or_else(|| Error::Other("Proxy endpoint is required".into()))?;
-        let mut intercept = reqwest::Proxy::all(endpoint.as_str()).map_err(|_| Error::Other("Cannot configure the proxy".into()))?;
-        if let Some(auth) = auth {
-            auth.validate()?;
-            intercept = intercept.basic_auth(&auth.username, &auth.password);
-        }
-        builder = builder.proxy(intercept);
+    if let Some(route) = proxy.http_proxy(auth)? {
+        builder = builder.proxy(route);
     }
     builder.build().map_err(|_| Error::Other("Cannot build HTTP client".into()))
 }

@@ -86,7 +86,7 @@ pub async fn ai_openai_login(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> CommandResult<AiSettings> {
-    let (generation, mut cancel) = {
+    let (generation, mut cancel, proxy) = {
         let mut ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
         if !trusted_endpoint(ai.config.provider, &ai.config.endpoint) {
             return Err(invalid("OpenAI sign-in requires the official endpoint"));
@@ -94,7 +94,7 @@ pub async fn ai_openai_login(
         ai.cancel_openai_login();
         let (tx, rx) = tokio::sync::watch::channel(false);
         ai.openai_cancel = Some(tx);
-        (ai.openai_generation, rx)
+        (ai.openai_generation, rx, ai.proxy.clone())
     };
     let operation = async {
         let mut identity = identity(&state.paths)?;
@@ -163,7 +163,7 @@ pub async fn ai_openai_login(
                 tracing::debug!(kind = ?error.kind(), "could not respond to OpenAI sign-in browser");
             }
             let token = auth
-                .exchange_callback(&callback, identity.subject.as_deref())
+                .exchange_callback(&callback, identity.subject.as_deref(), proxy)
                 .await
                 .map_err(|error| {
                     if error == "account subject mismatch" {

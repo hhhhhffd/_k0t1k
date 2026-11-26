@@ -184,10 +184,11 @@ impl AppState {
         } else { None };
         let http = k0t1k_core::download::http_client_with_proxy_auth(&proxy, proxy_auth.as_ref())?;
         let key = CURSEFORGE_API_KEY.filter(|key| !key.is_empty());
-        let ai = crate::ai::AiState::load(&paths).unwrap_or_else(|error| {
+        let mut ai = crate::ai::AiState::load(&paths).unwrap_or_else(|error| {
             tracing::warn!("AI settings could not be loaded: {error}");
             crate::ai::AiState::default()
         });
+        ai.proxy = proxy.http_proxy(proxy_auth.as_ref())?;
         Ok(Self {
             ai: Arc::new(Mutex::new(ai)),
             instances: Arc::new(InstanceManager::new(paths.clone())),
