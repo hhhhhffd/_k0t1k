@@ -1,4 +1,4 @@
-//! Explicitly requested AI diagnostics. Credentials are held only in memory.
+//! Explicitly requested AI diagnostics. API keys are session-only; ChatGPT uses its own saved OAuth grant.
 use std::io::Read;
 use std::time::Duration;
 

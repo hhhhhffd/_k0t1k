@@ -2,7 +2,7 @@
 //!
 //! Endpoints are complete API URLs. For Gemini this includes the model and
 //! `:generateContent`; for other providers the model is sent in the body.
-//! Credential persistence, streaming and tool calls are not implemented.
+//! Direct requests are non-streaming. Renewable ChatGPT plan credentials are handled by [`openai_oauth`].
 
 pub mod google_oauth;
 mod models;
