@@ -20,7 +20,7 @@ pub const SETTINGS_FILE: &str = "k0t1k-ai.json";
 pub const OPENAI_IDENTITY_FILE: &str = "k0t1k-ai-openai.json";
 
 pub fn create_openai_host_id() -> String {
-    uuid::Uuid::new_v4().to_string()
+    uuid::Uuid::new_v4().urn().to_string()
 }
 
 /// Persist a registration identifier, never the account's OAuth tokens.

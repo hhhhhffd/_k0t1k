@@ -248,20 +248,31 @@ impl AiState {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => AiConfig::default(),
             _ => return Err(invalid("Cannot read AI settings")),
         };
+        let openai = match k0t1k_core::ai::openai_oauth::AccessToken::load(paths) {
+            Ok(token) => token.map(std::sync::Arc::new),
+            Err(_) => {
+                tracing::warn!("Saved ChatGPT credentials could not be read; sign in again");
+                None
+            }
+        };
         Ok(Self {
             config,
+            openai,
             ..Self::default()
         })
     }
 
+    pub(super) fn active_chatgpt(&self) -> Option<&Session> {
+        self.openai.as_ref().filter(|_| {
+            self.config.provider == AiProvider::OpenAiCompatible
+                && self.config.endpoint == ai_openai::RESPONSES_ENDPOINT
+                && self.key.is_none()
+        })
+    }
+
     fn credential(&self) -> Option<&str> {
-        self.openai
-            .as_ref()
-            .filter(|session| {
-                session.expires > std::time::Instant::now()
-                    && ai_openai::trusted_endpoint(self.config.provider, &self.config.endpoint)
-            })
-            .map(|session| session.token.access_token.as_str())
+        self.active_chatgpt()
+            .map(|session| session.access_token.as_str())
             .or(self.key.as_deref())
     }
 
@@ -289,10 +300,7 @@ impl AiState {
             model: self.config.model.clone(),
             has_key: self.key.is_some(),
             configured: self.configured(),
-            openai_connected: self.openai.as_ref().is_some_and(|session| {
-                session.expires > std::time::Instant::now()
-                    && ai_openai::trusted_endpoint(self.config.provider, &self.config.endpoint)
-            }),
+            openai_connected: self.active_chatgpt().is_some(),
         }
     }
 
@@ -311,11 +319,8 @@ impl AiState {
         if !self.configured() {
             return Err(invalid("AI provider is not configured"));
         }
-        let sender = if let Some(session) = self.openai.as_ref().filter(|session| {
-            session.expires > std::time::Instant::now()
-                && ai_openai::trusted_endpoint(self.config.provider, &self.config.endpoint)
-        }) {
-            Sender::OpenAi(session.token.clone(), self.proxy.clone())
+        let sender = if let Some(session) = self.active_chatgpt() {
+            Sender::OpenAi(session.clone(), self.proxy.clone())
         } else {
             Sender::Direct(self.transport(Duration::from_secs(90))?)
         };
@@ -342,13 +347,11 @@ pub fn get_ai_settings(state: State<'_, AppState>) -> AiSettings {
 
 #[tauri::command]
 pub async fn list_ai_models(state: State<'_, AppState>) -> CommandResult<Vec<ModelInfo>> {
+    ai_openai::renew_if_needed(&state).await?;
     let sender = {
         let ai = state.ai.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(session) = ai.openai.as_ref().filter(|session| {
-            session.expires > std::time::Instant::now()
-                && ai_openai::trusted_endpoint(ai.config.provider, &ai.config.endpoint)
-        }) {
-            Sender::OpenAi(session.token.clone(), ai.proxy.clone())
+        if let Some(session) = ai.active_chatgpt() {
+            Sender::OpenAi(session.clone(), ai.proxy.clone())
         } else {
             Sender::Direct(ai.transport(Duration::from_secs(20))?)
         }
@@ -395,7 +398,8 @@ pub fn save_ai_settings(
     if api_key
         .iter()
         .chain(ai.key.iter())
-        .chain(ai.openai.iter().map(|session| &session.token.access_token))
+        .map(String::as_str)
+        .chain(ai.openai.iter().flat_map(|session| session.secrets()))
         .filter(|key| !key.is_empty())
         .any(|key| {
             settings.model.contains(key)
@@ -417,9 +421,7 @@ pub fn save_ai_settings(
         None if same_binding => ai.key.take(),
         None => None,
     };
-    if !same_binding || ai.key.is_some() {
-        ai.openai = None;
-    }
+    // Selecting a different provider is not a sign-out. Only the official Responses route can use this account.
     ai.config = settings;
     Ok(ai.settings())
 }
@@ -451,7 +453,7 @@ async fn send(
             .map_err(|error| AppError::new(error.to_string()))?,
         Sender::OpenAi(token, proxy) => k0t1k_core::ai::openai_oauth::send(&token, &request, proxy)
             .await
-            .map_err(|_| invalid("OpenAI account request failed"))?,
+            .map_err(|cause| AppError::new(format!("ChatGPT: {cause}")))?,
     };
     if answer.len() > MAX_ANSWER {
         return Err(invalid("AI response exceeds size limit"));
@@ -467,6 +469,7 @@ pub(crate) async fn ask_with_destination(
     max_tokens: u32,
     schema: Option<&serde_json::Value>,
 ) -> CommandResult<String> {
+    ai_openai::renew_if_needed(state).await?;
     let (sender, model, key) = {
         let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
         if ai.config.destination() != destination || ai.config.model != approved_model {
@@ -485,6 +488,7 @@ pub(crate) async fn ask_with_destination(
 
 #[tauri::command]
 pub async fn ai_test_connection(state: State<'_, AppState>) -> CommandResult<()> {
+    ai_openai::renew_if_needed(&state).await?;
     let (sender, model) = state
         .ai
         .lock()
@@ -599,6 +603,7 @@ pub async fn analyze_ai_crash(
     let (exit, lines, secrets) = state
         .ai_crash_material(session_id, MAX_LOG)
         .ok_or_else(|| invalid("The crash session is gone"))?;
+    ai_openai::renew_if_needed(&state).await?;
     let (sender, model, key) = {
         let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
         if self::preview(&ai, exit, &lines, &secrets)? != preview {
@@ -626,6 +631,35 @@ pub async fn analyze_ai_crash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_restores_chatgpt_only_for_the_plan_not_an_api_key_or_another_endpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let token:k0t1k_core::ai::openai_oauth::AccessToken=serde_json::from_value(serde_json::json!({"access_token":"fixture-access","refresh_token":"fixture-refresh","expires_at":1,"client_id":"oaiapp_test","subject":"verified"})).unwrap();
+        token.save(&paths).unwrap();
+        let config = AiConfig {
+            provider: AiProvider::OpenAiCompatible,
+            endpoint: ai_openai::RESPONSES_ENDPOINT.into(),
+            model: "example".into(),
+        };
+        k0t1k_core::ai::write_settings(&paths, &config).unwrap();
+        let mut state = AiState::load(&paths).unwrap();
+        assert!(state.settings().openai_connected && state.configured());
+        assert!(
+            !serde_json::to_string(&state.settings())
+                .unwrap()
+                .contains("fixture-")
+        );
+        state.config.endpoint = "https://example.org/v1/responses".into();
+        assert!(state.credential().is_none());
+        state.config.endpoint = ai_openai::CHAT_ENDPOINT.into();
+        assert!(state.credential().is_none());
+        state.config.endpoint = ai_openai::RESPONSES_ENDPOINT.into();
+        assert!(state.active_chatgpt().is_some());
+        k0t1k_core::ai::openai_oauth::AccessToken::clear(&paths).unwrap();
+        assert!(!AiState::load(&paths).unwrap().settings().openai_connected);
+    }
 
     #[test]
     fn migrates_vertex_settings_without_reusing_endpoint_or_credentials() {

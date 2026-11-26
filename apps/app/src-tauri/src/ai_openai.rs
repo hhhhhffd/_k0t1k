@@ -1,4 +1,4 @@
-//! Session-only OpenAI account authorization.
+//! Browser authorization and renewal of the launcher's own saved ChatGPT account.
 use crate::{
     ai::{AiProvider, AiSettings, invalid},
     error::CommandResult,
@@ -6,22 +6,16 @@ use crate::{
 };
 use k0t1k_core::ai::openai_oauth::{AccessToken, Authorization};
 use serde::{Deserialize, Serialize};
-use std::{
-    io::Read,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{io::Read, sync::Arc, time::Duration};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 pub(super) const CHAT_ENDPOINT: &str = "https://api.openai.com/v1/chat/completions";
-const RESPONSES_ENDPOINT: &str = "https://api.openai.com/v1/responses";
+pub(super) const RESPONSES_ENDPOINT: &str = "https://api.openai.com/v1/responses";
 
-pub(super) struct Session {
-    pub token: Arc<AccessToken>,
-    pub expires: Instant,
-}
+pub(super) type Session = Arc<AccessToken>;
+static RENEW: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(super) fn trusted_endpoint(provider: AiProvider, endpoint: &str) -> bool {
     provider == AiProvider::OpenAiCompatible
@@ -98,6 +92,16 @@ pub async fn ai_openai_login(
     };
     let operation = async {
         let mut identity = identity(&state.paths)?;
+        identity.host_id = k0t1k_core::ai::openai_oauth::host_uri(&identity.host_id)
+            .ok_or_else(|| invalid("Invalid saved ChatGPT host ID"))?;
+        {
+            let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
+            if ai.openai_generation != generation {
+                return Err(invalid("OpenAI sign-in cancelled"));
+            }
+            k0t1k_core::ai::write_openai_identity(&state.paths, &identity)
+                .map_err(|_| invalid("Cannot save the ChatGPT host ID"))?;
+        }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .map_err(|_| invalid("Cannot start OpenAI sign-in"))?;
@@ -169,7 +173,7 @@ pub async fn ai_openai_login(
                     if error == "account subject mismatch" {
                         invalid("This launcher is linked to another ChatGPT account; disconnect it before switching accounts")
                     } else {
-                        invalid("OpenAI sign-in failed")
+                        crate::error::AppError::new(format!("ChatGPT: {error}"))
                     }
                 })?;
             identity.client_id = Some(token.client_id.clone());
@@ -179,7 +183,7 @@ pub async fn ai_openai_login(
     };
     let result = tokio::select! {
         _ = cancel.changed() => Err(invalid("OpenAI sign-in cancelled")),
-        result = tokio::time::timeout(Duration::from_secs(120), operation) => match result { Ok(result) => result, Err(_) => Err(invalid("OpenAI sign-in timed out")) },
+        result = tokio::time::timeout(Duration::from_secs(300), operation) => match result { Ok(result) => result, Err(_) => Err(invalid("OpenAI sign-in timed out")) },
     };
     let mut ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
     if ai.openai_generation != generation {
@@ -187,9 +191,6 @@ pub async fn ai_openai_login(
     }
     ai.openai_cancel = None;
     let (token, identity) = result?;
-    let expires = Instant::now()
-        .checked_add(Duration::from_secs(token.expires_in.saturating_sub(30)))
-        .ok_or_else(|| invalid("OpenAI sign-in failed"))?;
     k0t1k_core::ai::write_openai_identity(&state.paths, &identity)
         .map_err(|_| invalid("Cannot save OpenAI identity"))?;
     let previous_endpoint = std::mem::replace(&mut ai.config.endpoint, RESPONSES_ENDPOINT.into());
@@ -197,11 +198,11 @@ pub async fn ai_openai_login(
         ai.config.endpoint = previous_endpoint;
         return Err(invalid("Cannot save AI settings"));
     }
+    token
+        .save(&state.paths)
+        .map_err(|_| invalid("Cannot save the ChatGPT account on this device"))?;
     ai.key = None;
-    ai.openai = Some(Session {
-        token: Arc::new(token),
-        expires,
-    });
+    ai.openai = Some(Arc::new(token));
     Ok(ai.settings())
 }
 
@@ -214,28 +215,69 @@ pub fn cancel_ai_openai_login(state: State<'_, AppState>) {
         .cancel_openai_login();
 }
 
-#[tauri::command]
-pub fn disconnect_ai_openai(state: State<'_, AppState>) -> CommandResult<AiSettings> {
+pub(super) async fn renew_if_needed(state: &AppState) -> CommandResult<()> {
+    if !state
+        .ai
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .active_chatgpt()
+        .is_some_and(|t| t.needs_refresh())
+    {
+        return Ok(());
+    }
+    let _guard = RENEW.lock().await;
+    let (old, proxy) = {
+        let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(old) = ai.active_chatgpt().filter(|t| t.needs_refresh()) else {
+            return Ok(());
+        };
+        (old.clone(), ai.proxy.clone())
+    };
+    let result = old.refresh(proxy).await;
     let mut ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
-    if !trusted_endpoint(ai.config.provider, &ai.config.endpoint) {
-        return Err(invalid("Select the official OpenAI connection first"));
+    if !ai.openai.as_ref().is_some_and(|t| Arc::ptr_eq(t, &old)) {
+        return Err(invalid("ChatGPT account changed; try again"));
     }
-    ai.cancel_openai_login();
-    let mut identity = identity(&state.paths)?;
-    if identity.client_id.take().is_some() || identity.subject.is_some() {
-        identity.subject = None;
-        k0t1k_core::ai::write_openai_identity(&state.paths, &identity)
-            .map_err(|_| invalid("Cannot disconnect the saved ChatGPT account"))?;
-    }
-    if ai.config.endpoint == RESPONSES_ENDPOINT {
-        ai.config.endpoint = CHAT_ENDPOINT.into();
-        if k0t1k_core::ai::write_settings(&state.paths, &ai.config).is_err() {
-            ai.config.endpoint = RESPONSES_ENDPOINT.into();
-            return Err(invalid("Cannot save AI settings"));
+    match result {
+        Ok(new) => {
+            // A successful refresh invalidates the old refresh token even if a disk write fails.
+            let saved = new.save(&state.paths);
+            ai.openai = Some(Arc::new(new));
+            saved.map_err(|_| invalid("Cannot save the renewed ChatGPT session"))
         }
+        Err(k0t1k_core::ai::openai_oauth::RefreshError::Reauthorize) => {
+            ai.openai = None;
+            AccessToken::clear(&state.paths)?;
+            Err(invalid("ChatGPT session expired. Sign in again."))
+        }
+        Err(e) => Err(crate::error::AppError::new(e.to_string())),
     }
-    ai.openai = None;
-    Ok(ai.settings())
+}
+
+#[tauri::command]
+pub async fn disconnect_ai_openai(state: State<'_, AppState>) -> CommandResult<AiSettings> {
+    let _guard = RENEW.lock().await;
+    let (old, proxy, settings) = {
+        let mut ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
+        if !trusted_endpoint(ai.config.provider, &ai.config.endpoint) {
+            return Err(invalid("Select the official OpenAI connection first"));
+        }
+        ai.cancel_openai_login();
+        let mut identity = identity(&state.paths)?;
+        identity.client_id = None;
+        identity.subject = None;
+        k0t1k_core::ai::write_openai_identity(&state.paths, &identity)?;
+        AccessToken::clear(&state.paths)?;
+        (ai.openai.take(), ai.proxy.clone(), ai.settings())
+    };
+    if let Some(token) = old
+        && token.revoke(proxy).await.is_err()
+    {
+        return Err(invalid(
+            "Signed out on this device. Remote revocation was not confirmed; check ChatGPT Settings → Usage.",
+        ));
+    }
+    Ok(settings)
 }
 
 #[cfg(test)]

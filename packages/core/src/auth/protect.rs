@@ -5,6 +5,17 @@
 //! the folder elsewhere means signing in again). Other platforms are development targets only and keep the file
 //! as plain JSON readable by the owner alone (see `settings::write_json_private`).
 
+/// Same atomic, owner-private envelope for each kind of saved account, without mixing their records.
+pub(crate) fn save<T: serde::Serialize>(path: &std::path::Path, value: &T) -> crate::Result<()> {
+    #[cfg(windows)]
+    {
+        let blob = protect(&serde_json::to_vec(value)?)?;
+        crate::settings::write_json_private(path, &serde_json::json!({"protected":hex::encode(blob)}))
+    }
+    #[cfg(not(windows))]
+    crate::settings::write_json_private(path, value)
+}
+
 #[cfg(windows)]
 mod imp {
     use windows_sys::Win32::Foundation::LocalFree;

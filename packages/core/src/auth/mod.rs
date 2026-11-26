@@ -19,7 +19,7 @@ use crate::error::{Error, Result};
 use crate::i18n::tr;
 use crate::launch::Account as GameAccount;
 use crate::paths::Paths;
-use crate::settings::{Account, AccountKind, GlobalSettings, write_json_private};
+use crate::settings::{Account, AccountKind, GlobalSettings};
 use crate::tr_fmt;
 
 pub use elyby::{ElybySecrets, Login as ElybyLogin};
@@ -122,13 +122,7 @@ impl SecretsFile {
     }
 
     fn save(&self, paths: &Paths) -> Result<()> {
-        #[cfg(windows)]
-        {
-            let blob = protect::protect(&serde_json::to_vec(self)?)?;
-            write_json_private(&paths.accounts_file(), &serde_json::json!({ "protected": hex::encode(blob) }))
-        }
-        #[cfg(not(windows))]
-        write_json_private(&paths.accounts_file(), self)
+        protect::save(&paths.accounts_file(), self)
     }
 
     fn update<T>(paths: &Paths, change: impl FnOnce(&mut Self) -> T) -> Result<T> {
