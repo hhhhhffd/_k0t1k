@@ -76,6 +76,7 @@ const canCreate = computed(() => {
 })
 
 function switchPage(next: Page) {
+  if (page.value === next) return
   page.value = next
   packChoice.value = null
   selectedMods.value = []

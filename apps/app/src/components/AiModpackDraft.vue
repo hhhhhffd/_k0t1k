@@ -21,6 +21,7 @@ const ready = computed(() => !!props.minecraftVersion && !!props.loader && !!pro
 
 watch([phrase, () => props.minecraftVersion, () => props.loader, () => props.loaderVersion], () => {
   revision++
+  error.value = ''
   if (plan.value || searching.value) stale.value = true
   plan.value = undefined
   selected.value = []
@@ -40,6 +41,7 @@ async function search() {
   if (!settings.value?.configured || !ready.value || !phrase.value.trim() || searching.value || !props.loader) return
   const current = revision
   searching.value = true
+  stale.value = false
   error.value = ''
   plan.value = undefined
   selected.value = []
@@ -75,7 +77,7 @@ function toggle(mod: AiModpackMod, checked: boolean) {
       <p class="text-muted">{{ t.aiPack.configure }}</p>
       <button class="btn self-start" @click="refresh">{{ t.aiPack.refresh }}</button>
     </template>
-    <p v-if="error" class="break-words text-danger" role="alert">{{ t.ai.error }}: {{ error }} <button class="underline" @click="refresh">{{ t.aiPack.refresh }}</button></p>
+    <p v-if="error" class="break-words text-danger" role="alert">{{ t.ai.error }}: {{ error }} <button v-if="settings?.configured" class="underline" :disabled="loading || searching" @click="refresh">{{ t.aiPack.refresh }}</button></p>
     <p v-if="stale" class="text-warn" role="status">{{ t.aiPack.stale }}</p>
     <div v-if="plan" ref="results" role="region" :aria-label="t.aiPack.results" tabindex="-1" class="flex flex-col gap-2 rounded-md border border-line bg-surface p-3">
       <p class="text-muted">{{ t.aiPack.compatibility }}</p>
