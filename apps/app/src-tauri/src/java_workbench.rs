@@ -54,6 +54,8 @@ pub struct View {
     built: bool,
 }
 impl Desk {
+    pub(crate) fn has_project(&self) -> bool { self.draft.is_some() }
+
     fn check(&self, expected: Option<u64>) -> CommandResult<()> {
         if self.draft.as_ref().map(|_| self.revision) != expected {
             return Err(AppError::new(
@@ -218,6 +220,7 @@ pub async fn java_workshop_start(
     let files = SourceSet::new(project.sources.clone())?;
     let mut desk = lock(&store);
     desk.check(expected)?;
+    if crate::update::quitting() { return Err(AppError::new("The launcher is restarting for an update")); }
     desk.draft = Some(Draft {
         project,
         minecraft,

@@ -167,7 +167,10 @@ pub fn quitting() -> bool {
 }
 
 /// Fails while an unrecoverable game, install, or tracked task is active.
-fn ensure_idle(state: &AppState) -> CommandResult<()> {
+fn ensure_idle(app: &AppHandle, state: &AppState) -> CommandResult<()> {
+    if app.state::<std::sync::Mutex<crate::java_workbench::Desk>>().lock().unwrap_or_else(|e| e.into_inner()).has_project() {
+        return Err(AppError::new(tr("Close your Java workshop project before restarting the launcher", "Перед перезапуском лаунчера закройте проект в мастерской модов")));
+    }
     let busy = state.running().values().any(|entry| !session_recoverable(entry.state, entry.restart_recoverable))
         || !state.game_installs().is_empty()
         || state.install_lock.try_lock().is_err()
@@ -216,15 +219,15 @@ fn can_restart_in_background(app: &AppHandle, state: &AppState) -> CommandResult
 async fn prepare_restart(app: &AppHandle, state: &AppState, automatic: bool) -> CommandResult<()> {
     loop {
         if automatic {
-            if !can_restart_in_background(app, state)? || ensure_idle(state).is_err() {
+            if !can_restart_in_background(app, state)? || ensure_idle(app, state).is_err() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
                 continue;
             }
         } else {
-            ensure_idle(state)?;
+            ensure_idle(app, state)?;
         }
         QUITTING.store(true, Ordering::SeqCst);
-        let ready = ensure_idle(state);
+        let ready = ensure_idle(app, state);
         let background = !automatic || can_restart_in_background(app, state).unwrap_or(false);
         if ready.is_ok() && background {
             return Ok(());
@@ -284,7 +287,7 @@ pub async fn install_update(app: AppHandle, state: State<'_, AppState>, version:
     if automatic {
         require_automatic_updates(&state)?;
     } else {
-        ensure_idle(&state)?;
+        ensure_idle(&app, &state)?;
     }
     if INSTALLING.swap(true, Ordering::AcqRel) {
         return Err(AppError::new(tr("The update is already being installed", "Обновление уже устанавливается")));
@@ -352,7 +355,7 @@ async fn install_file(app: &AppHandle, state: &AppState, client: &reqwest::Clien
             let applied = tokio::task::spawn_blocking(move || -> CommandResult<bool> {
                 update::verify_prepared_download(&new, &digest).map_err(|error| failure(&error))?;
                 // A click can arrive while the verified file is on disk or while this worker is queued.
-                if automatic && (!can_restart_in_background(&app, &state)? || ensure_idle(&state).is_err()) {
+                if automatic && (!can_restart_in_background(&app, &state)? || ensure_idle(&app, &state).is_err()) {
                     return Ok(false);
                 }
                 swap_files(&exe, &new, &old).map_err(|failure| {
