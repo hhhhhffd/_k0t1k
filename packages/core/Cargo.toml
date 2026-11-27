@@ -35,6 +35,7 @@ fontdb = "0.24"
 tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
+dunce = "1"
 winreg = "0.56"
 # Directory junctions need no admin rights, unlike symlinks; std has no API for them.
 junction = "2"

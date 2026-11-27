@@ -180,6 +180,26 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::Other(message.into())
 }
 
+/// Convert only Java command arguments, never executable paths, to a form Java can read.
+pub(crate) fn jdk_argument_path(path: &std::path::Path) -> Result<&std::path::Path> {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        let path = dunce::simplified(path);
+        if matches!(path.components().next(), Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Verbatim(_) | Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(_, _) | Prefix::DeviceNS(_)))
+        {
+            return Err(invalid(
+                "This Windows path cannot safely be passed to Java; select a shorter local path without reserved names",
+            ));
+        }
+        Ok(path)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(path)
+    }
+}
+
 /// Read a Fabric JAR without extracting or running any part of it.
 /// Unsupported files fail closed rather than being discarded in the rebuilt JAR.
 pub fn inspect_jar(bytes: &[u8]) -> Result<JavaProject> {
@@ -485,7 +505,7 @@ pub fn decompile(
     cmd.env_clear()
         .current_dir(&temp.0)
         .args(["-Xmx256m", "-XX:ActiveProcessorCount=1", "-jar"])
-        .arg(&decompiler)
+        .arg(jdk_argument_path(&decompiler)?)
         .args([
             "--file",
             "--thread-count=1",
@@ -493,8 +513,8 @@ pub fn decompile(
             "--dump-bytecode-on-error=0",
             "--dump-exception-on-error=0",
         ])
-        .arg(&input)
-        .arg(&output)
+        .arg(jdk_argument_path(&input)?)
+        .arg(jdk_argument_path(&output)?)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log2));
@@ -633,9 +653,9 @@ fn build_impl(
     if !javac.is_file() || !loader_jar.is_file() {
         return Err(invalid("JDK or Fabric loader JAR not found"));
     }
-    let mut paths = vec![loader_jar.as_path()];
+    let mut paths = vec![jdk_argument_path(&loader_jar)?];
     if let Some(classpath) = minecraft_classpath {
-        paths.push(classpath.checked_path()?);
+        paths.push(jdk_argument_path(classpath.checked_path()?)?);
     }
     let compiler_classpath =
         std::env::join_paths(paths).map_err(|e| invalid(format!("Invalid classpath: {e}")))?;
@@ -667,6 +687,10 @@ fn build_impl(
         std::fs::write(&path, source.content.as_bytes()).at(&path)?;
         files.push(path);
     }
+    let file_arguments = files
+        .iter()
+        .map(|path| jdk_argument_path(path))
+        .collect::<Result<Vec<_>>>()?;
     let diagnostics = temp.0.join("diagnostics.txt");
     let output = std::fs::File::create(&diagnostics).at(&diagnostics)?;
     let output2 = output.try_clone().at(&diagnostics)?;
@@ -689,10 +713,10 @@ fn build_impl(
         .arg("-classpath")
         .arg(&compiler_classpath)
         .arg("-sourcepath")
-        .arg(&src)
+        .arg(jdk_argument_path(&src)?)
         .arg("-d")
-        .arg(&out)
-        .args(&files)
+        .arg(jdk_argument_path(&out)?)
+        .args(&file_arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::from(output))
         .stderr(Stdio::from(output2));
@@ -840,6 +864,19 @@ fn collect_classes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn java_arguments_simplify_only_safe_windows_paths() {
+        use std::path::Path;
+        let path = Path::new(r"\\?\C:\Users\Name\loader.jar");
+        assert_eq!(
+            jdk_argument_path(path).unwrap(),
+            Path::new(r"C:\Users\Name\loader.jar")
+        );
+        assert!(jdk_argument_path(Path::new(r"\\?\C:\CON\loader.jar")).is_err());
+        assert!(jdk_argument_path(Path::new(r"\\?\UNC\server\share\loader.jar")).is_err());
+    }
 
     fn source(path: &str, content: &str) -> SourcePreview {
         SourcePreview {
