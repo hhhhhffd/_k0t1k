@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { AlertTriangle, Check, Download, LoaderCircle, Minus } from '@lucide/vue'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { t } from '../i18n'
 import { dependencyName, dependencyTask, needsOf, useModCompatStore } from '../stores/modCompat'
@@ -9,10 +9,13 @@ import { migrationStrings } from '../utils/migrationStrings'
 import { openModWorkshop } from '../utils/modWorkshop'
 import type { MigrationOption } from '../stores/modCompat'
 import ModalDialog from './ModalDialog.vue'
+import MigratorSetup from './MigratorSetup.vue'
 
 const modCompat = useModCompatStore()
 const tasks = useTasksStore()
 const router = useRouter()
+const setupBusy = ref(false)
+function closePrompt() { if (!setupBusy.value) modCompat.closePrompt() }
 const migrationText = computed(migrationStrings)
 const messageWarning = computed(() => !!modCompat.prompt && (requirements.value.length > 0 || modCompat.prompt.migration.some((option) => option.status === 'partial') || modCompat.prompt.message?.startsWith(migrationText.value.noInstall)))
 function workshop(option: MigrationOption) {
@@ -31,7 +34,7 @@ const stage = computed(() => {
 </script>
 
 <template>
-  <ModalDialog v-if="modCompat.prompt" :title="title" size="md" @close="modCompat.closePrompt">
+  <ModalDialog v-if="modCompat.prompt" :title="title" size="md" @close="closePrompt">
     <div class="flex flex-col gap-3">
       <p class="text-muted">{{ (modCompat.prompt.mode === 'add' ? t.modCompat.addText : modCompat.prompt.mode === 'repair' ? t.modCompat.repairText : t.modCompat.text)(modCompat.prompt.minecraftVersion) }}</p>
       <div v-if="requirements.length" class="rounded-lg border border-line bg-raised px-3 py-2.5">
@@ -57,14 +60,14 @@ const stage = computed(() => {
               <p class="break-all font-mono text-[12px]">{{ option.fileName }}</p>
               <p class="text-[12px] text-muted">{{ option.status === 'checking' ? migrationText.checking : option.status === 'found' ? migrationText.found : option.status === 'not_found' ? migrationText.missing : option.status === 'disabled' ? migrationText.disabled : option.status === 'installed' ? migrationText.installed : option.status === 'partial' ? migrationText.partial : migrationText.failed }}</p>
               <p v-if="option.status === 'found' && option.candidate" class="break-all text-[12px] text-muted">{{ option.candidate.fileName }}</p>
-              <p v-if="option.status === 'disabled'" class="text-[12px] text-muted">{{ migrationText.enable }}</p>
               <p v-if="option.reason && option.status === 'check_failed'" class="break-words text-[12px] text-muted">{{ option.reason }}</p>
             </div>
-            <button v-if="option.status === 'found'" class="btn" :disabled="modCompat.prompt.migrationBusy || modCompat.prompt.downloading" @click="modCompat.installMigration(option)">{{ migrationText.install }}</button>
-            <button v-else-if="option.status === 'not_found'" class="btn" :disabled="modCompat.prompt.migrationBusy || modCompat.prompt.downloading" @click="workshop(option)">{{ migrationText.workshop }}</button>
+            <button v-if="option.status === 'found'" class="btn" :disabled="setupBusy || modCompat.prompt.migrationBusy || modCompat.prompt.downloading" @click="modCompat.installMigration(option)">{{ migrationText.install }}</button>
+            <button v-else-if="option.status === 'not_found'" class="btn" :disabled="setupBusy || modCompat.prompt.migrationBusy || modCompat.prompt.downloading" @click="workshop(option)">{{ migrationText.workshop }}</button>
           </li>
         </ul>
-        <button v-if="modCompat.prompt.migration.some((option) => option.status === 'disabled' || option.status === 'check_failed')" class="btn mt-2" :disabled="modCompat.prompt.migrationBusy || modCompat.prompt.downloading" @click="modCompat.checkMigration">{{ migrationText.retry }}</button>
+        <MigratorSetup v-if="modCompat.prompt.migration.some((option) => option.status === 'disabled')" class="mt-2" :disabled="modCompat.prompt.migrationBusy || modCompat.prompt.downloading" @busy="setupBusy = $event" @ready="modCompat.checkMigration" />
+        <button v-if="modCompat.prompt.migration.some((option) => option.status === 'check_failed')" class="btn mt-2" :disabled="setupBusy || modCompat.prompt.migrationBusy || modCompat.prompt.downloading" @click="modCompat.checkMigration">{{ migrationText.retry }}</button>
       </section>
       <div v-if="modCompat.prompt.downloading || modCompat.prompt.migrationBusy" class="rounded-lg border border-accent/30 bg-accent/10 p-3" role="status">
         <p class="flex items-center gap-2 font-medium text-accent"><LoaderCircle :size="15" class="shrink-0 motion-safe:animate-spin" />{{ stage }}</p>
@@ -78,7 +81,7 @@ const stage = computed(() => {
       </p>
     </div>
     <template #footer>
-      <button v-if="modCompat.prompt.migrationBusy" class="btn" disabled>{{ t.modCompat.downloading }}</button>
+      <button v-if="setupBusy || modCompat.prompt.migrationBusy" class="btn" disabled>{{ t.modCompat.downloading }}</button>
       <button v-else-if="modCompat.prompt.downloading" class="btn" @click="modCompat.closePrompt"><Minus :size="15" />{{ t.modCompat.background }}</button>
       <template v-else>
         <button class="btn" @click="modCompat.closePrompt">{{ modCompat.prompt.mode === 'repair' ? t.common.close : t.common.cancel }}</button>

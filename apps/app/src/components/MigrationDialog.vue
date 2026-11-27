@@ -14,6 +14,7 @@ import { migrationStrings } from './migrationStrings'
 import LoaderPicker from './LoaderPicker.vue'
 import McVersionList from './McVersionList.vue'
 import ModalDialog from './ModalDialog.vue'
+import MigratorSetup from './MigratorSetup.vue'
 
 const props = defineProps<{ instance: Instance }>()
 const emit = defineEmits<{ close: [] }>()
@@ -51,7 +52,6 @@ async function review() {
   } catch (e) { error.value = String(e) } finally { busy.value = false }
 }
 function back() { phase.value = 'target'; results.value = []; error.value = '' }
-function settings() { emit('close'); void router.push({ name: 'settings', hash: '#about' }) }
 function workshop(fileName: string) {
   if (!loader.value) return
   const target = { instanceId: props.instance.id, fileName, minecraftVersion: mc.value, loader: loader.value }
@@ -111,9 +111,9 @@ function openCopy() {
             <p v-if="result.status === 'found'" class="mt-1 break-all text-muted">{{ result.candidate.fileName }} · {{ result.candidate.platform }}</p>
             <p v-else-if="result.status === 'not_found' || result.status === 'check_failed'" class="mt-1 break-words text-muted">{{ result.reason }}</p>
             <button v-if="result.status === 'not_found'" class="btn mt-2" @click="workshop(result.id)">{{ text.workshop }}</button>
-            <button v-if="result.status === 'disabled'" class="btn mt-2" @click="settings">{{ text.plugin }}</button>
           </li>
         </ul>
+        <MigratorSetup v-if="results.some(r => r.status === 'disabled')" :disabled="busy" @busy="busy = $event" @ready="review" />
         <p v-if="!busy && results.some(r => r.status === 'disabled' || r.status === 'check_failed')" class="text-warn">{{ text.pending }}</p>
         <p v-if="!busy && results.some(r => r.status === 'not_found')" class="text-muted">{{ text.onlyMissing }}</p>
       </template>
@@ -130,7 +130,7 @@ function openCopy() {
       <template v-if="phase === 'target'"><button class="btn btn-primary" :disabled="!canCheck" @click="review">{{ text.review }}</button></template>
       <template v-else-if="phase === 'review'">
         <button class="btn" :disabled="busy" @click="back">{{ text.back }}</button>
-        <button class="btn" :disabled="busy" @click="review">{{ text.retry }}</button>
+        <button v-if="error || results.some(r => r.status === 'check_failed')" class="btn" :disabled="busy" @click="review">{{ text.retry }}</button>
         <button class="btn btn-primary" :disabled="!canCreate || !!error" @click="create">{{ busy ? text.creating : text.create }}</button>
       </template>
       <button v-else class="btn btn-primary" @click="openCopy">{{ text.open }}</button>
