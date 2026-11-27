@@ -15,7 +15,7 @@ use crate::error::{AppError, CommandResult};
 use crate::state::{AppState, SessionId};
 
 const MAX_ENDPOINT: usize = 2048;
-const MAX_LOG: usize = 32 * 1024;
+const MAX_LOG: usize = 128 * 1024;
 const MAX_ANSWER: usize = 32 * 1024;
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
@@ -549,7 +549,21 @@ fn redact(text: &str, secrets: &[String], key: Option<&str>) -> String {
             out.push('\n');
         }
     }
-    mask_key(mask_secrets(&out, secrets), key)
+    let masked = mask_key(mask_secrets(&out, secrets), key);
+    if masked.len() <= MAX_LOG {
+        return masked;
+    }
+    // Redaction can expand short sensitive lines. Keep whole lines from both ends.
+    let marker = "[redacted log truncated]\n";
+    let prefix_limit = (MAX_LOG - marker.len()) / 4;
+    let suffix_limit = MAX_LOG - marker.len() - prefix_limit;
+    let mut end = prefix_limit;
+    while !masked.is_char_boundary(end) { end -= 1; }
+    let end = masked[..end].rfind('\n').map_or(0, |at| at + 1);
+    let mut start = masked.len() - suffix_limit;
+    while !masked.is_char_boundary(start) { start += 1; }
+    let start = masked[start..].find('\n').map_or(masked.len(), |at| start + at + 1);
+    format!("{}{marker}{}", &masked[..end], &masked[start..])
 }
 
 fn preview(
@@ -631,6 +645,15 @@ pub async fn analyze_ai_crash(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_redaction_remains_bounded_when_sensitive_lines_expand() {
+        let input = "token\n".repeat(MAX_LOG / 6);
+        let output = redact(&input, &[], None);
+        assert!(output.len() <= MAX_LOG);
+        assert!(!output.contains("token"));
+        assert!(output.lines().all(|line| line == "[sensitive line removed]" || line == "[redacted log truncated]"));
+    }
 
     #[test]
     fn restart_restores_chatgpt_only_for_the_plan_not_an_api_key_or_another_endpoint() {

@@ -404,15 +404,38 @@ impl AppState {
         let logs = self.logs();
         let log = logs.sessions.get(&session_id)?;
         let exit_code = log.crash.as_ref()?.exit_code;
-        let mut bytes = 0usize;
-        let count = log.lines.iter().rev().take_while(|line| {
-            bytes = bytes.saturating_add(line.line.len()).saturating_add(1);
-            bytes <= limit
-        }).count();
-        let mut text = String::with_capacity(bytes.min(limit));
-        for line in log.lines.iter().skip(log.lines.len() - count) {
-            text.push_str(&line.line);
-            text.push('\n');
+        let total = log.lines.iter().fold(0usize, |sum, line| sum.saturating_add(line.line.len()).saturating_add(1));
+        let marker = "\n[earlier log truncated]\n";
+        let mut text = String::with_capacity(total.min(limit));
+        if total <= limit {
+            for line in &log.lines {
+                text.push_str(&line.line);
+                text.push('\n');
+            }
+        } else if limit >= marker.len() {
+            // Keep startup details as well as the crash, without consulting shared game files.
+            let prefix_limit = (limit - marker.len()) / 4;
+            let suffix_limit = limit - marker.len() - prefix_limit;
+            let mut prefix_lines = 0;
+            for line in &log.lines {
+                if line.line.len().saturating_add(1) > prefix_limit - text.len() { break; }
+                text.push_str(&line.line);
+                text.push('\n');
+                prefix_lines += 1;
+            }
+            text.push_str(marker);
+            let mut suffix_lines = Vec::new();
+            let mut suffix_bytes = 0usize;
+            for line in log.lines.iter().skip(prefix_lines).rev() {
+                let size = line.line.len().saturating_add(1);
+                if size > suffix_limit - suffix_bytes { continue; }
+                suffix_lines.push(&line.line);
+                suffix_bytes += size;
+            }
+            for line in suffix_lines.into_iter().rev() {
+                text.push_str(line);
+                text.push('\n');
+            }
         }
         Some((exit_code, text, log.secrets.clone()))
     }
@@ -430,6 +453,25 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::datadir::DataDirSource;
+
+    #[test]
+    fn ai_crash_context_keeps_start_and_end_within_limit() {
+        let root = std::env::temp_dir().join("k0t1k-ai-context-test");
+        let location = DataLocation { root: root.clone(), exe_dir: root, source: DataDirSource::Custom };
+        let state = AppState::new(location).unwrap();
+        let (session, _) = state.reserve("inst", "Inst").unwrap();
+        state.record_log(session, "stdout", "startup info");
+        state.record_log(session, "stdout", &"x".repeat(500));
+        state.record_log(session, "stderr", "Caused by: broken mod");
+        state.set_crash(session, CrashInfo { exit_code: Some(1), crash_report: None });
+        let (_, text, _) = state.ai_crash_material(session, 100).unwrap();
+        assert!(text.len() <= 100);
+        assert!(text.contains("startup info"));
+        assert!(text.contains("[earlier log truncated]"));
+        assert!(text.contains("Caused by: broken mod"));
+        assert!(!text.contains(&"x".repeat(10)));
+        assert_eq!(text.matches("startup info").count(), 1);
+    }
 
     #[test]
     fn logs_are_kept_per_session_and_only_the_newest_finished_ones() {
