@@ -9,6 +9,7 @@ import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
 import { loaderOf, minecraftVersionOf } from '../utils/format'
 import { installMigratorCandidate } from '../utils/migrationInstall'
+import { clearMigrationDraft, getMigrationDraft, saveMigrationDraft } from '../utils/migrationDraft'
 import { openModWorkshop } from '../utils/modWorkshop'
 import { migrationStrings } from './migrationStrings'
 import LoaderPicker from './LoaderPicker.vue'
@@ -22,27 +23,30 @@ const router = useRouter()
 const instances = useInstancesStore()
 const tasks = useTasksStore()
 const text = computed(() => migrationStrings[language.value])
-const mc = ref(minecraftVersionOf(props.instance))
+const saved = getMigrationDraft(props.instance.id)
+const savedCopy = saved?.copy && instances.byId(saved.copy.id) ? saved.copy : null
+const mc = ref(saved?.minecraftVersion ?? minecraftVersionOf(props.instance))
 const originalLoader = loaderOf(props.instance)
-const loader = ref<LoaderId | null>(originalLoader?.id ?? null)
-const loaderVersion = ref(originalLoader?.version ?? '')
-const phase = ref<'target' | 'review' | 'done'>('target')
+const loader = ref<LoaderId | null>(saved?.loader ?? originalLoader?.id ?? null)
+const loaderVersion = ref(saved?.loaderVersion ?? originalLoader?.version ?? '')
+const phase = ref<'target' | 'review' | 'done'>(saved ? (saved.phase === 'done' && !savedCopy ? 'review' : saved.phase) : 'target')
 const busy = ref(false)
 const error = ref('')
-const mods = ref<LocalResource[]>([])
+const mods = ref<LocalResource[]>(saved?.mods ?? [])
 type Results = Awaited<ReturnType<typeof checkMigratorFiles>>
-const results = ref<Results>([])
-const chosen = ref<string[]>([])
-const copy = ref<Instance | null>(null)
-const installErrors = ref<string[]>([])
-const missingDeps = ref<string[]>([])
-const blocked = ref(0)
+const results = ref<Results>(saved?.results ?? [])
+const chosen = ref<string[]>(saved?.chosen ?? [])
+const copy = ref<Instance | null>(savedCopy)
+const installErrors = ref<string[]>(saved?.installErrors ?? [])
+const missingDeps = ref<string[]>(saved?.missingDeps ?? [])
+const blocked = ref(saved?.blocked ?? 0)
 const changed = computed(() => mc.value !== minecraftVersionOf(props.instance) || loader.value !== originalLoader?.id || loaderVersion.value !== originalLoader?.version)
 const canCheck = computed(() => !!mc.value && !!loader.value && !!loaderVersion.value && changed.value && !busy.value)
 const canCreate = computed(() => !busy.value && results.value.length === mods.value.length && mods.value.every(mod => results.value.filter(r => r.id === mod.fileName && (r.status === 'found' || r.status === 'not_found')).length === 1))
 
 async function review() {
   if (!canCheck.value || !loader.value) return
+  clearMigrationDraft(props.instance.id)
   busy.value = true; error.value = ''; phase.value = 'review'; results.value = []; chosen.value = []
   try {
     mods.value = (await api.listLocalResources(props.instance.id, 'mod')).filter(m => m.enabled)
@@ -51,11 +55,20 @@ async function review() {
     chosen.value = results.value.filter(r => r.status === 'found').map(r => r.id)
   } catch (e) { error.value = String(e) } finally { busy.value = false }
 }
-function back() { phase.value = 'target'; results.value = []; error.value = '' }
+function back() { clearMigrationDraft(props.instance.id); phase.value = 'target'; results.value = []; error.value = '' }
+function saveDraft() {
+  if (!loader.value || phase.value === 'target') return
+  saveMigrationDraft(props.instance.id, {
+    minecraftVersion: mc.value, loader: loader.value, loaderVersion: loaderVersion.value,
+    phase: phase.value, mods: mods.value, results: results.value, chosen: chosen.value,
+    copy: copy.value, installErrors: installErrors.value, missingDeps: missingDeps.value, blocked: blocked.value,
+  })
+}
 function workshop(fileName: string) {
-  if (!loader.value) return
-  const target = { instanceId: props.instance.id, fileName, minecraftVersion: mc.value, loader: loader.value }
-  emit('close'); openModWorkshop(router, target)
+  if (!loader.value || phase.value === 'target') return
+  saveDraft()
+  const target = { instanceId: props.instance.id, targetInstanceId: copy.value?.id, fileName, minecraftVersion: mc.value, loader: loader.value }
+  emit('close'); void openModWorkshop(router, target)
 }
 async function create() {
   if (!canCreate.value || !loader.value) return
@@ -76,6 +89,7 @@ async function create() {
     }
     blocked.value = blockedFiles.length
     phase.value = 'done'
+    saveDraft()
     tasks.showBlocked(blockedFiles, created.id)
   } catch (e) { error.value = String(e) } finally { busy.value = false }
 }
@@ -119,6 +133,15 @@ function openCopy() {
       </template>
       <template v-else>
         <h3 class="font-semibold">{{ text.done }}: {{ copy?.name }}</h3>
+        <template v-if="results.some(r => r.status === 'not_found')">
+          <p class="text-muted">{{ text.nextMissing }}</p>
+          <ul class="flex flex-col gap-2">
+            <li v-for="result in results.filter(r => r.status === 'not_found')" :key="result.id" class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-raised p-3">
+              <span class="break-all font-medium">{{ result.id }}</span>
+              <button class="btn" @click="workshop(result.id)">{{ text.workshop }}</button>
+            </li>
+          </ul>
+        </template>
         <p v-if="blocked" class="text-warn">{{ text.blocked }}: {{ blocked }}</p>
         <div v-if="missingDeps.length" class="text-warn">{{ text.unresolved }}: {{ missingDeps.join(', ') }}</div>
         <ul v-if="installErrors.length" role="alert" class="text-danger"><li v-for="item in installErrors" :key="item" class="break-words">{{ text.installError }}: {{ item }}</li></ul>
