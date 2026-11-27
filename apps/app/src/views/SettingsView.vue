@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { open } from '@tauri-apps/plugin-dialog'
-import { AppWindow, BrainCircuit, Bug, Check, Download, Coffee, ExternalLink, FolderOpen, FolderSync, HardDrive, Info, Link, MemoryStick, Palette, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, Trash2, Zap } from '@lucide/vue'
+import { AppWindow, Bug, Check, Download, Coffee, ExternalLink, FolderOpen, FolderSync, HardDrive, Info, Link, MemoryStick, Palette, RefreshCw, RotateCcw, SlidersHorizontal, Terminal, Trash2, Zap } from '@lucide/vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { clearOverlayHistory, clearProxyAuth, createShortcuts, deleteManagedJava, getSystemInfo, getUninstallPlan, isTauri, listManagedJava, listManagedJavaUsage, openDataDir, openLauncherFolder, openSharedFolder, proxyAuthStatus, saveProxyAuth, setDataDir, uninstall } from '../api/commands'
@@ -10,7 +10,6 @@ import CommandFields from '../components/fields/CommandFields.vue'
 import MemoryFields from '../components/fields/MemoryFields.vue'
 import WindowFields from '../components/fields/WindowFields.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
-import AiSettings from '../components/AiSettings.vue'
 import SelectMenu from '../components/SelectMenu.vue'
 import ModalDialog from '../components/ModalDialog.vue'
 import ThemeEditor from '../components/ThemeEditor.vue'
@@ -54,7 +53,7 @@ const iconSetOptions = computed(() => [
 const route = useRoute()
 const router = useRouter()
 
-const sectionIds = ['java', 'memory', 'jvm', 'window', 'commands', 'network', 'ai', 'behavior', 'sharedFolders', 'appearance', 'storage', 'about'] as const
+const sectionIds = ['java', 'memory', 'jvm', 'window', 'commands', 'network', 'behavior', 'sharedFolders', 'appearance', 'storage', 'about'] as const
 type Section = (typeof sectionIds)[number]
 const sectionIcons = {
   java: Coffee,
@@ -63,7 +62,6 @@ const sectionIcons = {
   window: AppWindow,
   commands: Terminal,
   network: Link,
-  ai: BrainCircuit,
   behavior: Zap,
   sharedFolders: FolderSync,
   appearance: Palette,
@@ -360,7 +358,6 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
 
     <div class="flex min-w-0 max-w-5xl flex-1 flex-col gap-4">
       <h2 class="text-[17px] font-bold">{{ t.settings.sections[section] }}</h2>
-      <AiSettings v-if="section === 'ai'" />
 
       <template v-if="section === 'java'">
         <section class="card flex flex-col gap-3 p-4">

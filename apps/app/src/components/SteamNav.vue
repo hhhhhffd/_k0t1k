@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, ArrowRight, Library, Images, Settings, UserRound } from '@lucide/vue'
+import { ArrowLeft, ArrowRight, BrainCircuit, Library, Images, Settings, UserRound } from '@lucide/vue'
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { t } from '../i18n'
@@ -14,6 +14,7 @@ const account = computed(() => settings.settings?.accounts.find((a) => a.id === 
 const links = computed(() => [
   { icon: Library, label: t.nav.library, active: route.name === 'library' || route.name === 'instance', go: () => router.push('/') },
   { icon: Images, label: t.gallery.title, active: route.name === 'gallery', go: () => router.push('/gallery') },
+  { icon: BrainCircuit, label: t.settings.sections.ai, active: route.name === 'ai', go: () => router.push('/ai') },
   { icon: Settings, label: t.nav.settings, active: route.name === 'settings', go: () => router.push('/settings') },
   { icon: UserRound, label: account.value?.name ?? t.account.none, active: route.name === 'accounts', go: () => router.push('/accounts') },
 ])

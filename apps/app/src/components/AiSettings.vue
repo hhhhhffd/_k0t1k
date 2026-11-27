@@ -15,6 +15,8 @@ import { openExternal } from '../utils/external'
 import SelectMenu from './SelectMenu.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 
+const emit = defineEmits<{ configured: [] }>()
+
 const responses = 'https://api.openai.com/v1/responses'
 const presets: Record<AiProvider, string> = {
   ollama: 'http://127.0.0.1:11434/api/chat', openAiCompatible: 'https://api.openai.com/v1/chat/completions',
@@ -91,7 +93,7 @@ async function save(clear = false) {
   busy.value = 'saving'; status.value = ''; error.value = ''
   const op = api.saveAiSettings({...draft.value}, clear ? '' : key.value || null)
   pendingWrite = op.then(() => {}, () => {}) // The caller displays failures; subsequent loads wait for the write.
-  try { const s = await op; if (!alive) return; apply(s); status.value = t.ai.saved }
+  try { const s = await op; if (!alive) return; apply(s); status.value = t.ai.saved; if (s.configured) emit('configured') }
   catch(e) { report(e); return }
   finally { busy.value = '' }
   if (refresh) void list()

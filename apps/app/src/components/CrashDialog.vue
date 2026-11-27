@@ -9,16 +9,14 @@ import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
 import { openExternal } from '../utils/external'
 import { uploadSessionLog } from '../utils/uploadLog'
-import ModalDialog from './ModalDialog.vue'
 
-/** One dialog for every crash not yet dismissed: several copies of the game crashing at once make one list, not a queue of windows. */
+const emit = defineEmits<{ configure: [] }>()
 const store = useInstancesStore()
 const tasks = useTasksStore()
 const router = useRouter()
 
 const uploading = ref(new Set<SessionId>())
 const links = ref(new Map<SessionId, string>())
-const minimized = ref(false)
 type Analysis = { busy: boolean; unconfigured: boolean; preview: AiCrashPreview | null; answer: string; error: string }
 const analyses = ref<Record<string, Analysis>>({})
 function state(id: SessionId): Analysis {
@@ -42,8 +40,7 @@ async function send(crash: GameCrashed) {
   catch (e) { item.error = String(e) } finally { item.busy = false }
 }
 function configure() {
-  minimized.value = true
-  void router.push({ name: 'settings', hash: '#ai' })
+  emit('configure')
 }
 
 const nameOf = (crash: GameCrashed) => store.byId(crash.instanceId)?.name ?? crash.instanceId
@@ -60,25 +57,18 @@ function openReport(crash: GameCrashed) {
   void tasks.guard(() => api.openCrashReport(crash.sessionId))
 }
 
-function close() {
-  for (const crash of store.crashes) store.dismissCrash(crash.sessionId)
-  analyses.value = {}
-  links.value = new Map()
-  minimized.value = false
-}
-
 function showLogs(crash: GameCrashed) {
   const instanceId = crash.instanceId
-  close()
   void router.push({ name: 'instance', params: { id: instanceId }, query: { tab: 'logs' } })
 }
 </script>
 
 <template>
-  <button v-if="store.crashes.length && minimized" class="btn btn-primary fixed bottom-4 right-4 z-50 shadow-lg" @click="minimized = false">{{ t.ai.reopen }}</button>
-  <ModalDialog v-if="store.crashes.length && !minimized" :title="t.crash.title" size="md" @close="close">
-    <ul class="flex flex-col gap-2">
-      <li v-for="crash in store.crashes" :key="crash.sessionId" class="flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-raised px-3 py-2.5">
+  <section class="flex flex-col gap-4" :aria-label="t.crash.title">
+    <h2 class="text-lg font-semibold">{{ t.crash.title }}</h2>
+    <p v-if="!store.crashes.length" class="text-muted">{{ t.aiPage.noCrash }}</p>
+    <ul v-else class="flex flex-col gap-3">
+      <li v-for="crash in [...store.crashes].reverse()" :key="crash.sessionId" class="flex min-w-0 flex-col gap-1.5 rounded-lg border border-line bg-raised px-3 py-2.5">
         <div class="flex items-center gap-2">
           <span class="min-w-0 flex-1 truncate font-semibold">{{ nameOf(crash) }}<template v-if="numberOf(crash) !== undefined"> · {{ t.instance.session(numberOf(crash)!) }}</template></span>
           <span class="text-[12px] text-muted">{{ t.crash.exitCode(crash.exitCode) }}</span>
@@ -116,8 +106,5 @@ function showLogs(crash: GameCrashed) {
         <p v-if="state(crash.sessionId).error" role="alert" class="break-words text-[12px] text-danger">{{ t.ai.error }}: {{ state(crash.sessionId).error }}</p>
       </li>
     </ul>
-    <template #footer>
-      <button class="btn btn-primary" @click="close">{{ t.common.close }}</button>
-    </template>
-  </ModalDialog>
+  </section>
 </template>

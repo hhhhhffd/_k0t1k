@@ -4,7 +4,6 @@ import { RouterView, useRoute, useRouter } from 'vue-router'
 import { getOnboarding, getRelocationReport, noteUpdateActivity } from './api/commands'
 import type { OnboardingInfo, RelocationReport } from './api/types'
 import BlockedFilesDialog from './components/BlockedFilesDialog.vue'
-import CrashDialog from './components/CrashDialog.vue'
 import LaunchScanDialog from './components/LaunchScanDialog.vue'
 import ModCompatDialog from './components/ModCompatDialog.vue'
 import MainToolbar from './components/MainToolbar.vue'
@@ -128,7 +127,7 @@ onMounted(async () => {
     </template>
     <RelocationNotice v-if="relocationReport" :report="relocationReport" @close="relocationReport = null" />
     <BlockedFilesDialog v-if="tasks.blocked.length" :files="tasks.blocked" :instance-id="tasks.blockedInstanceId" @close="tasks.blocked = []" />
-    <CrashDialog v-if="onboarding === null" />
+    <button v-if="onboarding === null && instances.crashes.length && route.name !== 'ai'" class="btn btn-primary fixed bottom-12 right-4 z-50 shadow-lg" @click="router.push({ name: 'ai', hash: '#crash' })">{{ t.ai.reopen }}</button>
     <ModCompatDialog />
     <LaunchScanDialog />
     <ToastHost />
