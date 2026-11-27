@@ -40,7 +40,8 @@ fn parse_response(body: &str) -> Result<UploadedLog> {
 }
 
 /// Masks the value after every `--accessToken` and every occurrence of the given secrets.
-fn redact(text: &str, secrets: &[&str]) -> String {
+/// Unlike upload preparation, this does not truncate the text.
+pub fn redact(text: &str, secrets: &[&str]) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("--accessToken") {

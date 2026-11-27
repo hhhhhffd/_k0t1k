@@ -680,6 +680,7 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
     case 'ai_test_connection':
       if (!aiSettings.configured) throw new Error('AI is not configured')
       return undefined
+    case 'import_existing_crashes': return { imported: 0, skipped: 0, errors: [] }
     case 'list_crash_archive': return mockCrashArchive().map(({ log: _log, crashReport: _report, ...entry }) => entry)
     case 'get_crash_archive': {
       const item = mockCrashArchive().find(entry => entry.id === a.id)

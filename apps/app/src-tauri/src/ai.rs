@@ -642,39 +642,60 @@ pub async fn analyze_ai_crash(
     Ok(mask_key(mask_secrets(&answer, &secrets), key.as_deref()))
 }
 
-fn archived_material(state: &AppState, id: &str) -> CommandResult<(Option<i32>, String)> {
-    let crash = crate::crash_archive::load(state.paths.root(), id)?;
-    let report = crash.crash_report.as_deref().unwrap_or("[No confidently associated crash report]");
-    // Include both sources even when one of them exceeds the preview limit.
-    fn bounded(text: &str, limit: usize) -> String {
-        if text.len() <= limit { return text.to_owned(); }
-        let marker = "\n[context truncated]\n";
-        let mut end = (limit - marker.len()) / 4;
-        while !text.is_char_boundary(end) { end -= 1; }
-        let mut start = text.len() - (limit - marker.len() - end);
-        while !text.is_char_boundary(start) { start += 1; }
-        format!("{}{marker}{}", &text[..end], &text[start..])
+// Keep only complete lines so redaction never sees a secret without its identifying prefix.
+fn bounded_archived_text(text: &str, limit: usize) -> String {
+    if text.len() <= limit { return text.to_owned(); }
+    let marker = "[context truncated]\n";
+    let mut end = (limit - marker.len()) / 4;
+    while !text.is_char_boundary(end) { end -= 1; }
+    let end = text[..end].rfind('\n').map_or(0, |at| at + 1);
+    let mut start = text.len() - (limit - marker.len() - end);
+    while !text.is_char_boundary(start) { start += 1; }
+    if start > 0 && text.as_bytes()[start - 1] != b'\n' {
+        start = text[start..].find('\n').map_or(text.len(), |at| start + at + 1);
     }
-    Ok((crash.entry.exit_code, format!("Session log:\n{}\n\nCrash report:\n{}", bounded(&crash.log, MAX_LOG / 2 - 64), bounded(report, MAX_LOG / 2 - 64))))
+    format!("{}{marker}{}", &text[..end], &text[start..])
+}
+
+fn archived_material(state: &AppState, id: &str) -> CommandResult<(Option<i32>, String, bool)> {
+    let crash = crate::crash_archive::load(state.paths.root(), id)?;
+    let has_report = crash.crash_report.as_ref().is_some_and(|report| !report.is_empty());
+    let has_log = !crash.log.is_empty();
+    let budget = MAX_LOG - 128;
+    let (log_limit, report_limit) = match (has_log, has_report) {
+        (true, true) => (budget / 2, budget / 2),
+        (true, false) => (budget - 128, 128),
+        (false, true) => (128, budget - 128),
+        (false, false) => (128, 128),
+    };
+    let report = crash.crash_report.as_deref().unwrap_or("[No confidently associated crash report]");
+    let log = if crash.entry.source.as_deref() == Some("imported") && crash.entry.has_proven_log != Some(true) { "[No proven session log]" } else { &crash.log };
+    Ok((crash.entry.exit_code, format!("Session log:\n{}\n\nCrash report:\n{}", bounded_archived_text(log, log_limit), bounded_archived_text(report, report_limit)), crash.entry.source.as_deref() == Some("imported")))
+}
+
+fn archived_preview(ai: &AiState, exit: Option<i32>, lines: &str, imported: bool) -> CommandResult<AiCrashPreview> {
+    let mut result = preview(ai, exit, lines, &[])?;
+    if imported { result.text = result.text.replacen("Exit status: signal\n", "Exit status: unknown\n", 1); }
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn prepare_archived_crash(state: State<'_, AppState>, id: String) -> CommandResult<AiCrashPreview> {
     let app_state = (*state).clone();
-    let (exit, lines) = tokio::task::spawn_blocking(move || archived_material(&app_state, &id)).await??;
+    let (exit, lines, imported) = tokio::task::spawn_blocking(move || archived_material(&app_state, &id)).await??;
     let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
-    preview(&ai, exit, &lines, &[])
+    archived_preview(&ai, exit, &lines, imported)
 }
 
 #[tauri::command]
 pub async fn analyze_archived_crash(state: State<'_, AppState>, id: String, preview: AiCrashPreview, language: String) -> CommandResult<String> {
     let language = match language.as_str() { "ru" => "Russian", "en" => "English", _ => return Err(invalid("Invalid language")) };
     let app_state = (*state).clone();
-    let (exit, lines) = tokio::task::spawn_blocking(move || archived_material(&app_state, &id)).await??;
+    let (exit, lines, imported) = tokio::task::spawn_blocking(move || archived_material(&app_state, &id)).await??;
     ai_openai::renew_if_needed(&state).await?;
     let (sender, model, key) = {
         let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
-        if self::preview(&ai, exit, &lines, &[])? != preview { return Err(invalid("AI preview changed; review it again")); }
+        if archived_preview(&ai, exit, &lines, imported)? != preview { return Err(invalid("AI preview changed; review it again")); }
         let (sender, model) = ai.sender()?;
         (sender, model, ai.credential().map(str::to_owned))
     };
@@ -689,6 +710,17 @@ pub async fn analyze_archived_crash(state: State<'_, AppState>, id: String, prev
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archived_truncation_never_detaches_sensitive_suffix_from_marker() {
+        let input = format!("safe start\npassword = {}LEAK-ME\nsafe end\n", "x".repeat(MAX_LOG));
+        let bounded = bounded_archived_text(&input, MAX_LOG / 2);
+        let redacted = redact(&bounded, &[], None);
+        assert!(!redacted.contains("LEAK-ME"));
+        assert!(redacted.contains("safe start"));
+        assert!(redacted.contains("safe end"));
+        assert!(redacted.contains("[context truncated]"));
+    }
 
     #[test]
     fn crash_redaction_remains_bounded_when_sensitive_lines_expand() {

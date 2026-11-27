@@ -32,6 +32,11 @@ fn cache_file(instance_dir: &Path) -> PathBuf {
     instance_dir.join(FILE)
 }
 
+/// Lowercase hex SHA-1 of bytes that the caller has already bounded.
+pub fn sha1_bytes(bytes: &[u8]) -> String {
+    hex::encode(Sha1::digest(bytes))
+}
+
 /// Lowercase hex SHA-1 of a file, read in chunks.
 pub fn sha1_of(path: &Path) -> Result<String> {
     let mut file = std::fs::File::open(path).at(path)?;

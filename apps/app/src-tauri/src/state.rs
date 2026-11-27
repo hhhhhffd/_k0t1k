@@ -42,6 +42,8 @@ pub struct RunEntry {
     pub state: RunState,
     /// The direct game process has a persisted record suitable for restart recovery.
     pub restart_recoverable: bool,
+    /// Another launch of the same instance overlapped this session.
+    pub overlapping: bool,
     pub handle: Option<GameHandle>,
     /// Becomes `true` when a kill is requested; preparation waits on it to abort promptly.
     pub cancel: watch::Sender<bool>,
@@ -299,6 +301,11 @@ impl AppState {
             self.logs().sessions.remove(&session_id);
             return Err(error);
         }
+        let mut overlapping = false;
+        for entry in running.values_mut().filter(|entry| entry.instance_id == instance_id) {
+            entry.overlapping = true;
+            overlapping = true;
+        }
         running.insert(
             session_id,
             RunEntry {
@@ -307,6 +314,7 @@ impl AppState {
                 number,
                 state: RunState::Preparing,
                 restart_recoverable: false,
+                overlapping,
                 handle: None,
                 cancel,
             },
@@ -486,6 +494,11 @@ mod tests {
         let (other, _) = state.reserve("other", "Other").unwrap();
         assert_eq!((state.session_number(a), state.session_number(b), state.session_number(other)), (Some(1), Some(2), Some(1)));
         assert!(state.is_running("inst"));
+        {
+            let running = state.running();
+            assert!(running[&a].overlapping && running[&b].overlapping);
+            assert!(!running[&other].overlapping);
+        }
 
         for n in 0..MAX_LOG_LINES + 3 {
             state.record_log(a, "stdout", &n.to_string());

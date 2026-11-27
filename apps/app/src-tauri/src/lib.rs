@@ -131,6 +131,7 @@ pub fn run() {
             ai::analyze_archived_crash,
             crash_archive::list_crash_archive,
             crash_archive::get_crash_archive,
+            crash_archive::import_existing_crashes,
             ai_catalog::ai_catalog_query,
             ai_modpack::plan_ai_modpack,
             workshop::workshop_status,

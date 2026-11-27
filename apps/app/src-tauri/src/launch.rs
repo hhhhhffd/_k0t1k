@@ -402,10 +402,14 @@ async fn run_session(
         if let Some(capture) = log.capture() {
             capture.line(&message);
             let secrets = state.upload_material(session_id).map(|(_, _, secrets)| secrets).unwrap_or_default();
-            match capture.save(state.paths.root(), &id, &instance.name, session_id, started_at, exit_code, &instance.game_dir(&state.paths), if direct_launch { handle.pid() } else { None }, spawned_at, &secrets) {
+            // Reserve holds this same lock, so another launch cannot begin after the overlap check.
+            let running = state.running();
+            let allow_report = running.get(&session_id).is_some_and(|entry| !entry.overlapping);
+            match capture.save(state.paths.root(), &id, &instance.name, session_id, started_at, exit_code, &instance.game_dir(&state.paths), if direct_launch { handle.pid() } else { None }, spawned_at, allow_report, &secrets) {
                 Ok(id) => crash.archive_id = Some(id),
                 Err(error) => tracing::error!("cannot save crash archive: {error}"),
             }
+            drop(running);
         }
         state.set_crash(session_id, crash.clone());
     }
