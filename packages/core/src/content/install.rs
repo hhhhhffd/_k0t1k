@@ -910,6 +910,102 @@ async fn latest_compatible(
     Ok(None)
 }
 
+/// Never follow a resource or index directory supplied as a symlink.
+fn install_directory(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(Error::Other(format!(
+            "{} is not a real directory",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(path).at(path)
+        }
+        Err(error) => Err(error).at(path),
+    }
+}
+
+fn checked_index_name(name: &str) -> Result<&str> {
+    if sanitize_file_name(name)? != name || name.starts_with('.') || name.ends_with(['.', ' ']) {
+        return Err(Error::Other(format!("invalid indexed file name {name:?}")));
+    }
+    Ok(name)
+}
+
+async fn checked_previous_file(path: &Path, data: &PwMod) -> Result<bool> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).at(path),
+    };
+    if !metadata.file_type().is_file() {
+        return Err(Error::Other(format!(
+            "{} is not a regular file",
+            path.display()
+        )));
+    }
+    use sha2::{Digest, Sha256, Sha512};
+    let bytes = tokio::fs::read(path).await.at(path)?;
+    let actual = match data.download.hash_format.to_ascii_lowercase().as_str() {
+        "sha1" => hex::encode(sha1::Sha1::digest(&bytes)),
+        "sha256" => hex::encode(Sha256::digest(&bytes)),
+        "sha512" => hex::encode(Sha512::digest(&bytes)),
+        _ => {
+            return Err(Error::Other(format!(
+                "cannot verify indexed file {}",
+                path.display()
+            )));
+        }
+    };
+    if !actual.eq_ignore_ascii_case(&data.download.hash) {
+        return Err(Error::Other(format!(
+            "indexed file {} has changed",
+            path.display()
+        )));
+    }
+    Ok(true)
+}
+
+/// Place a verified staged mod without ever replacing an existing destination.
+fn place_mod_file(source: &Path, destination: &Path) -> Result<bool> {
+    match std::fs::hard_link(source, destination) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::Unsupported | std::io::ErrorKind::CrossesDevices | std::io::ErrorKind::PermissionDenied)
+            || cfg!(windows) && matches!(error.raw_os_error(), Some(1 | 50 | 1314)) => copy_mod_file(source, destination),
+        Err(error) => Err(error).at(destination),
+    }
+}
+
+fn copy_mod_file(source: &Path, destination: &Path) -> Result<bool> {
+    let mut input = std::fs::File::open(source).at(source)?;
+    let mut output = match std::fs::OpenOptions::new().write(true).create_new(true).open(destination) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error).at(destination),
+    };
+    let result = std::io::copy(&mut input, &mut output).and_then(|_| output.sync_all());
+    if let Err(error) = result {
+        // Only unlink the file we created, never a replacement made by another process.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let (Ok(open), Ok(path)) = (output.metadata(), std::fs::symlink_metadata(destination)) {
+                if path.file_type().is_file() && open.dev() == path.dev() && open.ino() == path.ino() {
+                    std::fs::remove_file(destination).at(destination)?;
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            // The path may have been replaced; leave a partial file rather than delete user data.
+            tracing::warn!("could not finish copied mod {}; partial file may remain", destination.display());
+        }
+        return Err(error).at(destination);
+    }
+    Ok(true)
+}
+
 async fn install_one(
     clients: &Clients,
     ctx: &InstallContext,
@@ -949,44 +1045,152 @@ async fn install_one(
         })
     };
     report_progress(0);
-    let destination = ctx.game_dir.join(kind.folder()).join(&file_name);
-    download_checked(&clients.http, url, &destination, checksum_of(file).as_ref()).await?;
-
-    let index_dir = packwiz::index_dir(&ctx.game_dir, kind);
-    let previous = packwiz::find_by_project(&index_dir, version.platform, &version.project_id)?;
-    let index_path = packwiz::write(
-        &index_dir,
-        &project.slug,
-        &PwMod::new(&project, version, file, false)?,
-    )?;
-
-    if let Some(previous) = previous {
-        let same_index = previous.path.file_name().is_some_and(|name| {
-            index_path
-                .file_name()
-                .is_some_and(|new| new.eq_ignore_ascii_case(name))
-        });
-        if !same_index {
-            std::fs::remove_file(&previous.path).at(&previous.path)?;
+    let installed_name = if kind == ResourceKind::Mod {
+        install_directory(&ctx.game_dir)?;
+        let folder = ctx.game_dir.join(kind.folder());
+        install_directory(&folder)?;
+        let index_dir = packwiz::index_dir(&ctx.game_dir, kind);
+        if index_dir != folder {
+            install_directory(&index_dir)?;
         }
-        if previous.data.filename != file_name {
-            let old = ctx
-                .game_dir
-                .join(kind.folder())
-                .join(&previous.data.filename);
-            let old_disabled = old.with_file_name(format!("{}.disabled", previous.data.filename));
-            for path in [old, old_disabled].into_iter().filter(|path| path.exists()) {
-                std::fs::remove_file(&path).at(&path)?;
+        // packwiz indexes and the directory containing them must not redirect outside this instance.
+        for entry in std::fs::read_dir(&index_dir).at(&index_dir)? {
+            let entry = entry.at(&index_dir)?;
+            if entry
+                .file_name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".pw.toml")
+                && !entry.file_type().at(entry.path())?.is_file()
+            {
+                return Err(Error::Other(format!(
+                    "{} is not a regular index",
+                    entry.path().display()
+                )));
             }
         }
-    }
+        let previous = packwiz::find_by_project(&index_dir, version.platform, &version.project_id)?;
+        let mut old_files = Vec::new();
+        if let Some(previous) = &previous {
+            let old_name = checked_index_name(&previous.data.filename)?;
+            if packwiz::list(&index_dir)?.iter().any(|entry| {
+                entry.path != previous.path && entry.data.filename.eq_ignore_ascii_case(old_name)
+            }) {
+                return Err(Error::Other(format!(
+                    "indexed file {old_name:?} is claimed by another index"
+                )));
+            }
+            for name in [old_name.to_owned(), format!("{old_name}.disabled")] {
+                let path = folder.join(name);
+                if checked_previous_file(&path, &previous.data).await? {
+                    old_files.push(path);
+                }
+            }
+        }
+
+        let mut data = PwMod::new(&project, version, file, false)?;
+        // Download outside the resource directory, then link without ever replacing an existing file.
+        let staging = DependencyStaging::new(&ctx.game_dir)?;
+        let staged = staging.0.join("download");
+        download_checked(&clients.http, url, &staged, checksum_of(file).as_ref()).await?;
+        install_directory(&folder)?;
+        install_directory(&index_dir)?;
+        let mut installed_name = file_name.clone();
+        loop {
+            let mut collision = false;
+            for entry in std::fs::read_dir(&folder).at(&folder)? {
+                let entry = entry.at(&folder)?;
+                let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                if name
+                    .strip_suffix(".disabled")
+                    .unwrap_or(&name)
+                    .eq_ignore_ascii_case(&installed_name)
+                {
+                    collision = true;
+                    break;
+                }
+            }
+            if !collision && place_mod_file(&staged, &folder.join(&installed_name))? {
+                break;
+            }
+            let original = Path::new(&file_name);
+            let stem = original.file_stem().unwrap_or_default().to_string_lossy();
+            let ext = original
+                .extension()
+                .map(|ext| format!(".{}", ext.to_string_lossy()))
+                .unwrap_or_default();
+            installed_name = format!("{stem}-{}{ext}", uuid::Uuid::new_v4().simple());
+        }
+        data.filename = installed_name.clone();
+        // A fresh index name cannot replace another project's metadata, even on slug collisions.
+        let slug = format!("launcher-{}", uuid::Uuid::new_v4().simple());
+        let new_index = packwiz::write_new(&index_dir, &slug, &data)?;
+
+        if let Some(previous) = previous {
+            // An index or file may have changed during the download. Never remove changed data.
+            install_directory(&folder)?;
+            install_directory(&index_dir)?;
+            let metadata = std::fs::symlink_metadata(&previous.path).at(&previous.path)?;
+            if !metadata.file_type().is_file() || packwiz::read(&previous.path)? != previous.data {
+                return Err(Error::Other(format!(
+                    "index {} has changed",
+                    previous.path.display()
+                )));
+            }
+            if packwiz::list(&index_dir)?.iter().any(|entry| {
+                entry.path != previous.path && entry.path != new_index
+                    && entry.data.filename.eq_ignore_ascii_case(&previous.data.filename)
+            }) {
+                return Err(Error::Other(format!("indexed file {:?} is claimed by another index", previous.data.filename)));
+            }
+            for path in &old_files {
+                if checked_previous_file(path, &previous.data).await? {
+                    std::fs::remove_file(path).at(path)?;
+                }
+            }
+            std::fs::remove_file(&previous.path).at(&previous.path)?;
+        }
+        installed_name
+    } else {
+        let destination = ctx.game_dir.join(kind.folder()).join(&file_name);
+        download_checked(&clients.http, url, &destination, checksum_of(file).as_ref()).await?;
+        let index_dir = packwiz::index_dir(&ctx.game_dir, kind);
+        let previous = packwiz::find_by_project(&index_dir, version.platform, &version.project_id)?;
+        let index_path = packwiz::write(
+            &index_dir,
+            &project.slug,
+            &PwMod::new(&project, version, file, false)?,
+        )?;
+        if let Some(previous) = previous {
+            let same_index = previous.path.file_name().is_some_and(|name| {
+                index_path
+                    .file_name()
+                    .is_some_and(|new| new.eq_ignore_ascii_case(name))
+            });
+            if !same_index {
+                std::fs::remove_file(&previous.path).at(&previous.path)?;
+            }
+            if previous.data.filename != file_name {
+                let old = ctx
+                    .game_dir
+                    .join(kind.folder())
+                    .join(&previous.data.filename);
+                let old_disabled =
+                    old.with_file_name(format!("{}.disabled", previous.data.filename));
+                for path in [old, old_disabled].into_iter().filter(|path| path.exists()) {
+                    std::fs::remove_file(&path).at(&path)?;
+                }
+            }
+        }
+        file_name
+    };
 
     report_progress(1);
     report.installed.push(InstalledResource {
         platform: version.platform,
         project_id: version.project_id.clone(),
         name: project.title,
-        file_name,
+        file_name: installed_name,
         is_dependency,
     });
     Ok(())
@@ -1507,6 +1711,144 @@ mod tests {
                 "size": bytes.len(), "primary": true, "hashes": {"sha1": hex::encode(sha1::Sha1::digest(bytes))}}],
             "dependencies": dependencies, "date_published": published,
         })
+    }
+
+    #[tokio::test]
+    async fn install_preserves_invalid_index_targets_and_unrelated_files() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let game = dir.path().join("game");
+        let mods = game.join("mods");
+        let index = mods.join(".index");
+        std::fs::create_dir_all(&index).unwrap();
+        let marker = game.join("marker.jar");
+        std::fs::write(&marker, b"outside marker").unwrap();
+        let unrelated = mods.join("new.jar");
+        std::fs::write(&unrelated, b"unrelated user mod").unwrap();
+        let mut previous = PwMod::default();
+        previous.filename = "../marker.jar".into();
+        previous.update.modrinth = Some(packwiz::PwModrinth {
+            mod_id: "project".into(),
+            version: "old".into(),
+        });
+        packwiz::write(&index, "old", &previous).unwrap();
+        let server = CatalogServer::new(|base, path| {
+            let value = match path {
+                "/version/new" => catalog_version(base, "project", "new", b"catalog mod", "2025", json!([])),
+                "/project/project" => json!({"id":"project","slug":"project","title":"Project","description":"test","project_type":"mod","client_side":"required","server_side":"required","categories":[]}),
+                "/download/new.jar" => return (200, b"catalog mod".to_vec()),
+                _ => return (404, b"{}".to_vec()),
+            };
+            (200, serde_json::to_vec(&value).unwrap())
+        }).await;
+        let version = server.clients.modrinth.version("new").await.unwrap();
+        let mut context = ctx(&[Loader::Fabric]);
+        context.game_dir = game;
+        let progress: ProgressFn = std::sync::Arc::new(|_| {});
+        let mut report = InstallReport::default();
+        assert!(
+            install_one(
+                &server.clients,
+                &context,
+                ResourceKind::Mod,
+                &version,
+                false,
+                &mut report,
+                &progress
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&marker).unwrap(), b"outside marker");
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated user mod");
+        previous.filename = "new.jar".into();
+        previous.download.hash_format = "sha1".into();
+        previous.download.hash = "0000000000000000000000000000000000000000".into();
+        packwiz::write(&index, "old", &previous).unwrap();
+        assert!(
+            install_one(
+                &server.clients,
+                &context,
+                ResourceKind::Mod,
+                &version,
+                false,
+                &mut report,
+                &progress
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated user mod");
+        std::fs::remove_file(index.join("old.pw.toml")).unwrap();
+        install_one(
+            &server.clients,
+            &context,
+            ResourceKind::Mod,
+            &version,
+            false,
+            &mut report,
+            &progress,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated user mod");
+        let installed = &report.installed[0].file_name;
+        assert_ne!(installed, "new.jar");
+        assert_eq!(std::fs::read(mods.join(installed)).unwrap(), b"catalog mod");
+        let old_installed = mods.join(installed);
+        install_one(
+            &server.clients,
+            &context,
+            ResourceKind::Mod,
+            &version,
+            false,
+            &mut report,
+            &progress,
+        )
+        .await
+        .unwrap();
+        assert!(!old_installed.exists());
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated user mod");
+        assert_eq!(
+            std::fs::read(mods.join(&report.installed[1].file_name)).unwrap(),
+            b"catalog mod"
+        );
+    }
+
+    #[test]
+    fn mod_copy_fallback_does_not_replace_existing_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("staged");
+        let destination = dir.path().join("mod.jar");
+        std::fs::write(&source, b"verified mod").unwrap();
+        std::fs::write(&destination, b"user mod").unwrap();
+        assert!(!copy_mod_file(&source, &destination).unwrap());
+        assert_eq!(std::fs::read(&destination).unwrap(), b"user mod");
+        let fresh = dir.path().join("fresh.jar");
+        assert!(copy_mod_file(&source, &fresh).unwrap());
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"verified mod");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_rejects_symlink_resource_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let external = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("mods");
+        std::os::unix::fs::symlink(external.path(), &folder).unwrap();
+        assert!(install_directory(&folder).is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn install_rejects_symlink_previous_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("marker");
+        std::fs::write(&marker, b"outside marker").unwrap();
+        let link = dir.path().join("old.jar");
+        std::os::unix::fs::symlink(&marker, &link).unwrap();
+        assert!(checked_previous_file(&link, &PwMod::default()).await.is_err());
+        assert_eq!(std::fs::read(&marker).unwrap(), b"outside marker");
     }
 
     #[tokio::test]
