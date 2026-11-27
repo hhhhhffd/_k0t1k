@@ -271,6 +271,8 @@ pub fn run() {
             customization::list_system_fonts,
             transfer::set_update_lock,
             plugins::list_plugins,
+            plugins::install_migrator_plugin,
+            plugins::set_migrator_plugin_enabled,
             plugins::read_plugin_file,
             plugins::ratscan_status,
             plugins::ratscan_store,

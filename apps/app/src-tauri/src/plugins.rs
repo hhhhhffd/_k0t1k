@@ -47,7 +47,9 @@ const OVERLAY_JAR: &str = "k0t1k-overlay.jar";
 /// The overlay's baseline is embedded here rather than in the frontend assets: only the launcher reads it.
 static BUNDLED_OVERLAY_JAR: &[u8] = include_bytes!("../plugins/overlay/k0t1k-overlay.jar");
 
-const ENTRIES: [Entry; 3] = [
+const MIGRATOR_ID: &str = "modpacks-migrator";
+
+const ENTRIES: [Entry; 4] = [
     Entry {
         plugin: KnownPlugin { id: "ratscan", repo: "hhhhhffd/ratka_checker" },
         bundled_manifest: include_str!("../../public/plugins/ratscan/plugin.json"),
@@ -57,6 +59,11 @@ const ENTRIES: [Entry; 3] = [
         plugin: KnownPlugin { id: "packconv", repo: "hhhhhffd/conventor-mc-rp" },
         bundled_manifest: include_str!("../../public/plugins/packconv/plugin.json"),
         bundled_dir: "../public/plugins/packconv",
+    },
+    Entry {
+        plugin: KnownPlugin { id: MIGRATOR_ID, repo: "hhhhhffd/modpacks-migrator" },
+        bundled_manifest: include_str!("../plugins/modpacks-migrator.json"),
+        bundled_dir: "",
     },
     Entry {
         plugin: KnownPlugin { id: OVERLAY_ID, repo: "hhhhhffd/_k0t1k-overlay" },
@@ -90,13 +97,24 @@ pub struct PluginInfo {
     error: Option<String>,
     /// The last check hit a rate limit or a network problem; the UI shows a calm notice, not an error.
     delayed: bool,
+    /// Optional plugin is enabled only after explicit user consent.
+    enabled: bool,
 }
 
 fn resolve(state: &AppState, entry: &Entry) -> (Resolved, Manifest) {
     let bundled = entry.bundled();
-    let resolved = plugins::resolve(&state.paths, &entry.plugin, LAUNCHER_VERSION, &bundled.version);
+    let mut resolved = plugins::resolve(&state.paths, &entry.plugin, LAUNCHER_VERSION, &bundled.version);
+    if entry.plugin.id == MIGRATOR_ID {
+        if resolved.installed.as_ref().is_some_and(|installed| installed.manifest != bundled) {
+            resolved.problem = Some("installed plugin does not match the pinned release".to_owned());
+            resolved.installed = None;
+        }
+        if resolved.installed.is_none() {
+            resolved.source = Source::Unavailable;
+        }
+    }
     if let Some(problem) = &resolved.problem {
-        tracing::warn!("the installed plugin {} cannot be used, the bundled copy runs: {problem}", entry.plugin.id);
+        tracing::warn!("the installed plugin {} cannot be used: {problem}", entry.plugin.id);
     }
     let manifest = resolved.installed.as_ref().map_or(bundled, |installed| installed.manifest.clone());
     (resolved, manifest)
@@ -118,6 +136,9 @@ fn describe(state: &AppState) -> Vec<PluginInfo> {
                 error: resolved
                     .problem
                     .map(|_| {
+                        if entry.plugin.id == MIGRATOR_ID {
+                            return tr("The installed plugin is damaged or does not match the pinned release.", "Установленный плагин повреждён или не соответствует закреплённому выпуску.").to_owned();
+                        }
                         tr(
                             "The downloaded plugin is damaged, the bundled copy is used. Details are in launcher.log.",
                             "Скачанный плагин повреждён, используется встроенный. Подробности в launcher.log.",
@@ -126,6 +147,7 @@ fn describe(state: &AppState) -> Vec<PluginInfo> {
                     })
                     .or(record.error),
                 delayed: record.delayed,
+                enabled: entry.plugin.id != MIGRATOR_ID || (record.enabled && resolved.source == Source::Installed),
             }
         })
         .collect()
@@ -146,6 +168,8 @@ pub async fn check_all(state: &AppState) {
     let client = update::http_client();
     let mut records = plugins::load_states(&state.paths);
     for entry in &ENTRIES {
+        // This optional plugin is installed only after explicit consent, never on startup.
+        if entry.plugin.id == MIGRATOR_ID { continue; }
         let current = resolve(state, entry).0.version;
         let result = plugins::update(&client, &state.paths, &entry.plugin, LAUNCHER_VERSION, &current).await;
         let record: &mut PluginRecord = records.entry(entry.plugin.id.to_owned()).or_default();
@@ -174,6 +198,30 @@ pub async fn check_all(state: &AppState) {
     }
 }
 
+/// Explicit opt-in: download only the pinned official release after the user requests installation.
+#[tauri::command]
+pub async fn install_migrator_plugin(state: State<'_, AppState>) -> CommandResult<()> {
+    let _guard = CHECK_LOCK.lock().await;
+    let entry = entry(MIGRATOR_ID)?;
+    plugins::install_pinned(&update::http_client(), &state.paths, &entry.plugin, LAUNCHER_VERSION, &entry.bundled()).await?;
+    let mut records = plugins::load_states(&state.paths);
+    records.entry(MIGRATOR_ID.to_owned()).or_default().enabled = true;
+    plugins::save_states(&state.paths, &records)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_migrator_plugin_enabled(state: State<'_, AppState>, enabled: bool) -> CommandResult<()> {
+    let _guard = CHECK_LOCK.lock().await;
+    if enabled && resolve(&state, entry(MIGRATOR_ID)?).0.source != Source::Installed {
+        return Err(AppError::new("install the verified plugin before enabling it"));
+    }
+    let mut records = plugins::load_states(&state.paths);
+    records.entry(MIGRATOR_ID.to_owned()).or_default().enabled = enabled;
+    plugins::save_states(&state.paths, &records)?;
+    Ok(())
+}
+
 /// The version and the jar of the overlay agent to launch: the installed release when it is valid and
 /// not older than the baseline, else the baseline embedded in the binary.
 pub fn overlay_jar(state: &AppState) -> k0t1k_core::Result<(String, Vec<u8>)> {
@@ -194,6 +242,9 @@ pub async fn read_plugin_file(state: State<'_, AppState>, id: String, version: S
     let state = state.inner().clone();
     let bytes = blocking(move || {
         let (resolved, _) = resolve(&state, entry);
+        if entry.plugin.id == MIGRATOR_ID && !plugins::load_states(&state.paths).get(MIGRATOR_ID).is_some_and(|record| record.enabled) {
+            return Err(k0t1k_core::Error::Other("plugin is disabled".to_owned()));
+        }
         match resolved.installed {
             Some(installed) if resolved.version == version => installed.read_file(&name),
             _ => Err(k0t1k_core::Error::Other(format!("version {version} of {} is not the installed one", entry.plugin.id))),
@@ -444,6 +495,11 @@ mod tests {
             let manifest = entry.bundled();
             assert_eq!(manifest.id, entry.plugin.id);
             assert_eq!(manifest.api, plugins::API);
+            if entry.plugin.id == MIGRATOR_ID {
+                assert_eq!(manifest.version, "1.0.0");
+                assert_eq!(manifest.files.len(), 2);
+                continue; // This baseline pins a remote release; no binaries are bundled.
+            }
             for name in manifest.files.keys() {
                 let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(entry.bundled_dir).join(name);
                 let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));

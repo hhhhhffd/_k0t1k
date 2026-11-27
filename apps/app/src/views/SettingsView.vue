@@ -34,7 +34,13 @@ const instances = useInstancesStore()
 const layout = useLayoutStore()
 const update = useUpdateStore()
 const plugins = usePluginsStore()
-const pluginNames = { ratscan: 'RatScan', packconv: 'packconv', overlay: t.plugins.overlay } as const
+const pluginNames = { ratscan: 'RatScan', packconv: 'packconv', overlay: t.plugins.overlay, 'modpacks-migrator': 'Modpack Migrator' } as const
+const migratorBusy = ref(false)
+async function changeMigrator(action: () => Promise<void>) {
+  if (migratorBusy.value) return
+  migratorBusy.value = true
+  try { await tasks.guard(action) } finally { migratorBusy.value = false }
+}
 const customization = useCustomizationStore()
 const catOptions = computed(() => [
   { value: '', label: t.settings.noCat },
@@ -724,6 +730,14 @@ function setSharedDefault(folder: SharedFolder, on: boolean) {
               <span class="badge">{{ plugin.version }}</span>
               <span class="badge" :class="plugin.source === 'installed' ? 'badge-accent' : ''">{{ t.plugins.sources[plugin.source] }}</span>
               <span class="ml-auto text-[12px] text-faint">{{ t.plugins.lastCheck }}: {{ plugin.lastCheck ? formatRelative(plugin.lastCheck) : t.plugins.never }}</span>
+            </div>
+            <div v-if="plugin.id === 'modpacks-migrator'" class="mt-2 flex flex-wrap items-center gap-2">
+              <p class="w-full text-[12px] text-faint">{{ t.plugins.migratorNotice }}</p>
+              <button v-if="plugin.source === 'unavailable'" class="btn h-8" :disabled="migratorBusy" @click="changeMigrator(plugins.installMigrator)">{{ t.plugins.migratorInstall }}</button>
+              <template v-else>
+                <span class="text-[12px] text-faint">{{ plugin.enabled ? t.plugins.migratorEnabled : t.plugins.migratorDisabled }}</span>
+                <button class="btn h-8" :disabled="migratorBusy" @click="changeMigrator(() => plugins.setMigratorEnabled(!plugin.enabled))">{{ plugin.enabled ? t.plugins.migratorDisable : t.plugins.migratorEnable }}</button>
+              </template>
             </div>
             <p v-if="plugin.delayed" class="mt-2 rounded-lg border border-warn/50 bg-warn/10 px-3 py-2 text-[12px] break-words text-warn" role="status">{{ t.plugins.delayed }}</p>
             <p v-else-if="plugin.error" class="selectable mt-2 rounded-lg border border-danger/50 bg-danger/10 px-3 py-2 text-[12px] break-words text-danger" role="alert">{{ t.plugins.error }}: {{ plugin.error }}</p>

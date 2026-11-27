@@ -195,6 +195,7 @@ fn active_version(paths: &Paths, plugin: &KnownPlugin) -> Result<Option<String>>
 pub enum Source {
     Bundled,
     Installed,
+    Unavailable,
 }
 
 /// Which copy of a plugin runs.
@@ -294,6 +295,8 @@ pub struct PluginRecord {
     pub error: Option<String>,
     /// The last attempt hit a rate limit or a network problem: not a failure of the plugin.
     pub delayed: bool,
+    /// Explicit opt-in for optional plugins; absent in older state files means disabled.
+    pub enabled: bool,
 }
 
 pub type PluginStates = BTreeMap<String, PluginRecord>;
@@ -324,6 +327,38 @@ pub fn save_states(paths: &Paths, states: &PluginStates) -> Result<()> {
     let (file, pending) = (state_file(paths), dir.join("state.json.tmp"));
     std::fs::write(&pending, serde_json::to_vec_pretty(states)?).at(&pending)?;
     std::fs::rename(&pending, &file).at(&file)
+}
+
+fn verify_pinned_with(public_key: &str, bytes: &[u8], signature: &str, plugin: &KnownPlugin, launcher: &str, expected: &Manifest) -> Result<Manifest> {
+    let manifest = verify_manifest_with(public_key, bytes, signature, plugin, launcher)?;
+    if &manifest != expected {
+        return Err(reject("release does not match the pinned manifest"));
+    }
+    Ok(manifest)
+}
+
+/// Installs one explicitly selected release, requiring both its publisher signature and the exact
+/// launcher-pinned manifest. This is deliberately separate from automatic update checks.
+pub async fn install_pinned(client: &reqwest::Client, paths: &Paths, plugin: &KnownPlugin, launcher: &str, expected: &Manifest) -> Result<()> {
+    if expected.id != plugin.id {
+        return Err(reject("pinned plugin id mismatch"));
+    }
+    let tag = format!("v{}", expected.version);
+    let manifest_bytes = update::fetch_capped(client, &asset_url(plugin, &tag, MANIFEST_ASSET), MAX_MANIFEST_BYTES, "plugin.json").await?;
+    let signature = update::fetch_capped(client, &asset_url(plugin, &tag, SIGNATURE_ASSET), MAX_SIGNATURE_BYTES, "signature file").await?;
+    let signature = String::from_utf8(signature).map_err(|_| reject("the signature is not text"))?;
+    let manifest = verify_pinned_with(PUBLIC_KEY, &manifest_bytes, &signature, plugin, launcher, expected)?;
+    let mut files = Vec::new();
+    for name in manifest.files.keys() {
+        let bytes = update::fetch_capped(client, &asset_url(plugin, &tag, name), MAX_FILE_BYTES, name).await?;
+        verify_file(&manifest, name, &bytes)?;
+        files.push((name.clone(), bytes));
+    }
+    let (paths, plugin, manifest) = (paths.clone(), *plugin, manifest.clone());
+    tokio::task::spawn_blocking(move || install(&paths, &plugin, &manifest, &manifest_bytes, &signature, &files))
+        .await
+        .map_err(|error| Error::Other(format!("plugin install task failed: {error}")))??;
+    Ok(())
 }
 
 // ---- updating ----
@@ -370,6 +405,17 @@ mod tests {
 
     fn verify(manifest: &str, sig: &str, launcher: &str, tag: &str, current: &str) -> Result<Manifest> {
         verify_release_with(KEY, manifest.as_bytes(), sig, &PLUGIN, launcher, tag, current)
+    }
+
+    #[test]
+    fn pinned_release_requires_signature_and_exact_manifest() {
+        let expected: Manifest = serde_json::from_str(MANIFEST).unwrap();
+        assert!(verify_pinned_with(KEY, MANIFEST.as_bytes(), SIG, &PLUGIN, "0.1.0", &expected).is_ok());
+        let mut wrong = expected.clone();
+        wrong.files.insert("other.wasm".into(), "0".repeat(64));
+        assert!(verify_pinned_with(KEY, MANIFEST.as_bytes(), SIG, &PLUGIN, "0.1.0", &wrong).is_err());
+        assert!(verify_pinned_with(KEY, MANIFEST.as_bytes(), SIG_API2, &PLUGIN, "0.1.0", &expected).is_err());
+        assert!(verify_file(&expected, "ratscan_wasm.js", b"modified").is_err());
     }
 
     #[test]
@@ -494,8 +540,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(dir.path());
         assert!(load_states(&paths).is_empty());
+        let old: PluginRecord = serde_json::from_str(r#"{"delayed":false}"#).unwrap();
+        assert!(!old.enabled);
         let mut states = PluginStates::new();
-        states.insert("ratscan".into(), PluginRecord { last_check: Some(Utc::now()), error: Some("x".into()), delayed: true });
+        states.insert("ratscan".into(), PluginRecord { last_check: Some(Utc::now()), error: Some("x".into()), delayed: true, enabled: true });
         save_states(&paths, &states).unwrap();
         assert_eq!(load_states(&paths), states);
         std::fs::write(dir.path().join("plugins/state.json"), "{").unwrap();

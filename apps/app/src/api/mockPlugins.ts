@@ -17,6 +17,8 @@ const files = new Map<string, Uint8Array>()
 const caches = new Map<string, Map<string, { pluginVersion: string; scannedAt: string; result: ScanResult }>>()
 const modCompatibility = new Map<string, ModCompat[]>()
 let dependencyInstallError: string | null = null
+let migratorInstalled = false
+let migratorEnabled = false
 const fileKey = (instanceId: string, kind: string, fileName: string) => `${instanceId}:${kind}:${fileName}`
 
 // ---- a minimal stored (uncompressed) zip writer, enough for a tiny jar or resource pack ----
@@ -99,7 +101,7 @@ async function sha1Hex(bytes: Uint8Array) {
 
 async function bundledInfo(id: PluginId): Promise<PluginInfo> {
   const manifest = (await (await fetch(`${import.meta.env.BASE_URL}plugins/${id}/plugin.json`)).json()) as { version: string; files: Record<string, string> }
-  return { id, version: manifest.version, source: 'bundled', files: Object.keys(manifest.files), lastCheck: null, error: null, delayed: false }
+  return { id, version: manifest.version, source: 'bundled', files: Object.keys(manifest.files), lastCheck: null, error: null, delayed: false, enabled: true }
 }
 
 const copyOf = (bytes: Uint8Array) => bytes.slice().buffer
@@ -126,7 +128,19 @@ export function installTestHook(ctx: PluginMockContext) {
 export async function pluginCommand(cmd: string, a: Args, ctx: PluginMockContext, body?: Uint8Array, headers?: Record<string, string>): Promise<{ value: unknown } | undefined> {
   switch (cmd) {
     case 'list_plugins':
-      return { value: await Promise.all(PLUGIN_IDS.map(bundledInfo)) }
+      return { value: [...await Promise.all(PLUGIN_IDS.map(bundledInfo)), {
+        id: 'modpacks-migrator', version: '1.0.0', source: migratorInstalled ? 'installed' : 'unavailable',
+        files: ['modpacks_migrator_wasm.js', 'modpacks_migrator_wasm_bg.wasm'], lastCheck: null, error: null,
+        delayed: false, enabled: migratorInstalled && migratorEnabled,
+      }] }
+    case 'install_migrator_plugin':
+      migratorInstalled = true
+      migratorEnabled = true
+      return { value: undefined }
+    case 'set_migrator_plugin_enabled':
+      if (a.enabled && !migratorInstalled) throw new Error('install the verified plugin before enabling it')
+      migratorEnabled = Boolean(a.enabled)
+      return { value: undefined }
     case 'read_plugin_file':
       throw new Error('mock: only bundled plugins exist')
     case 'ratscan_status': {

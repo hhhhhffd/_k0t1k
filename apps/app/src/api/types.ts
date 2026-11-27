@@ -776,13 +776,14 @@ export type DragDropEvent = { type: 'enter' | 'drop'; paths: string[]; x: number
 
 // ---- plugins (wasm, see docs/ARCHITECTURE.md) ----
 
-export type PluginId = 'ratscan' | 'packconv' | 'overlay'
+export type PluginId = 'ratscan' | 'packconv' | 'overlay' | 'modpacks-migrator'
 
 export interface PluginInfo {
   id: PluginId
   version: string
-  /** `bundled` = shipped inside the launcher, `installed` = a signed release downloaded from GitHub. */
-  source: 'bundled' | 'installed'
+  /** Optional plugins have no bundled executable and remain unavailable until installed. */
+  source: 'bundled' | 'installed' | 'unavailable'
+  enabled: boolean
   /** Files the worker loads (the wasm-bindgen glue and the wasm). */
   files: string[]
   lastCheck: string | null

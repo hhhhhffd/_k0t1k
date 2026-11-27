@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { listPlugins } from '../api/commands'
+import { installMigratorPlugin, listPlugins, setMigratorPluginEnabled } from '../api/commands'
 import type { PluginId, PluginInfo } from '../api/types'
 
 export const usePluginsStore = defineStore('plugins', () => {
@@ -36,5 +36,15 @@ export const usePluginsStore = defineStore('plugins', () => {
     return load()
   }
 
-  return { list, load, reload, infoOf }
+  async function installMigrator() {
+    await installMigratorPlugin()
+    await reload()
+  }
+
+  async function setMigratorEnabled(enabled: boolean) {
+    await setMigratorPluginEnabled(enabled)
+    await reload()
+  }
+
+  return { list, load, reload, infoOf, installMigrator, setMigratorEnabled }
 })

@@ -568,6 +568,8 @@ export const setUpdateLock = (instanceId: string, kind: LocalResourceKind, fileN
 
 // ---- plugins ----
 export const listPlugins = () => call<PluginInfo[]>('list_plugins')
+export const installMigratorPlugin = () => call<void>('install_migrator_plugin')
+export const setMigratorPluginEnabled = (enabled: boolean) => call<void>('set_migrator_plugin_enabled', { enabled })
 export const readPluginFile = (id: PluginId, version: string, name: string) =>
   call<ArrayBuffer>('read_plugin_file', { id, version, name })
 export const ratscanStatus = (instanceId: string) => call<JarScan[]>('ratscan_status', { instanceId })

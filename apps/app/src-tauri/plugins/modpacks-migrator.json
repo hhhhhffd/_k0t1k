@@ -1,0 +1,10 @@
+{
+  "id": "modpacks-migrator",
+  "version": "1.0.0",
+  "api": 1,
+  "minLauncher": "0.1.0",
+  "files": {
+    "modpacks_migrator_wasm.js": "0a017bfa4b6994bec1d8864e019d9c74099faab894a26568148e356e75bddbaa",
+    "modpacks_migrator_wasm_bg.wasm": "8a1e8e121080cb93ff824ab5e70c6010acb7e4823cfd456fe5515110060dd6ac"
+  }
+}
