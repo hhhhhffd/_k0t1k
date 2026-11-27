@@ -439,16 +439,16 @@ pub fn decompile(
         return Err(invalid("Java or verified decompiler not found"));
     }
     let temp = BuildDir::new()?;
-    let input = temp.0.join("input");
-    let output = temp.0.join("output");
-    std::fs::create_dir(&input).at(&input)?;
-    std::fs::create_dir(&output).at(&output)?;
+    let input = temp.0.join("classes.jar");
+    let output = temp.0.join("sources.zip");
+    // Internal class names originate in the mod, not the launcher. Use Vineflower's
+    // single-file saver so no name it derives from a class becomes a host output path.
+    let mut archive = zip::ZipWriter::new(std::fs::File::create(&input).at(&input)?);
     for (name, data) in &project.original_bytecode {
-        let path = input.join(name);
-        let parent = path.parent().ok_or_else(|| invalid("Invalid class path"))?;
-        std::fs::create_dir_all(parent).at(parent)?;
-        std::fs::write(&path, data).at(&path)?;
+        archive.start_file(name.as_str(), zip::write::SimpleFileOptions::default())?;
+        std::io::Write::write_all(&mut archive, data).at(&input)?;
     }
+    drop(archive.finish()?);
     let diagnostics = temp.0.join("decompiler.txt");
     let log = std::fs::File::create(&diagnostics).at(&diagnostics)?;
     let log2 = log.try_clone().at(&diagnostics)?;
@@ -458,7 +458,7 @@ pub fn decompile(
         .args(["-Xmx256m", "-XX:ActiveProcessorCount=1", "-jar"])
         .arg(&decompiler)
         .args([
-            "--folder",
+            "--file",
             "--thread-count=1",
             "--include-classpath=0",
             "--dump-bytecode-on-error=0",
@@ -498,58 +498,28 @@ pub fn decompile(
             String::from_utf8_lossy(&bytes)
         )));
     }
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).at(&output)?)?;
+    if archive.len() > MAX_FILES + 1 { return Err(invalid("Decompiler produced too many files")); }
     let mut sources = Vec::new();
-    collect_decompiled_sources(&output, &output, &mut sources)?;
+    let mut total = 0;
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i)?;
+        let path = entry.name()?.into_owned();
+        if entry.is_dir() || path == "META-INF/MANIFEST.MF" { continue; }
+        validate_path(&path).map_err(|e| invalid(e.to_string()))?;
+        let limit = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - total);
+        let mut content = String::new();
+        if entry.size() > limit as u64 || entry.take(limit as u64 + 1).read_to_string(&mut content).at(&output)? > limit {
+            return Err(invalid("Decompiler output exceeds source size limit"));
+        }
+        total += content.len();
+        sources.push(SourcePreview { path, content });
+    }
     if sources.is_empty() {
         return Err(invalid("Decompiler produced no Java sources"));
     }
     validate_sources(&sources)?;
     Ok(sources)
-}
-
-fn collect_decompiled_sources(
-    root: &std::path::Path,
-    dir: &std::path::Path,
-    sources: &mut Vec<SourcePreview>,
-) -> Result<()> {
-    use crate::error::IoContext;
-    for entry in std::fs::read_dir(dir).at(dir)? {
-        let entry = entry.at(dir)?;
-        let path = entry.path();
-        let ty = entry.file_type().at(&path)?;
-        if ty.is_dir() {
-            collect_decompiled_sources(root, &path, sources)?;
-        } else if ty.is_file() {
-            if sources.len() >= MAX_FILES {
-                return Err(invalid("Decompiler produced too many files"));
-            }
-            let name = path
-                .strip_prefix(root)
-                .map_err(|e| invalid(e.to_string()))?
-                .to_str()
-                .ok_or_else(|| invalid("Invalid decompiler output path"))?
-                .replace('\\', "/");
-            validate_path(&name).map_err(|e| invalid(e.to_string()))?;
-            let mut bytes = Vec::new();
-            std::fs::File::open(&path)
-                .at(&path)?
-                .take(MAX_FILE_BYTES as u64 + 1)
-                .read_to_end(&mut bytes)
-                .at(&path)?;
-            if bytes.len() > MAX_FILE_BYTES {
-                return Err(invalid("Decompiler output exceeds source size limit"));
-            }
-            let content =
-                String::from_utf8(bytes).map_err(|_| invalid("Decompiler output is not UTF-8"))?;
-            sources.push(SourcePreview {
-                path: name,
-                content,
-            });
-        } else {
-            return Err(invalid("Unexpected decompiler output"));
-        }
-    }
-    Ok(())
 }
 
 /// Build only from supplied sources. The caller must independently verify the
