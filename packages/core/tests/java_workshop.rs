@@ -34,6 +34,29 @@ fn import_sources_and_reject_unsafe_entries() {
 }
 
 #[test]
+fn imported_loader_constraints_require_a_proven_match() {
+    let make = |dependency: serde_json::Value| {
+        let mut metadata: serde_json::Value = serde_json::from_slice(METADATA).unwrap();
+        metadata["depends"] = serde_json::json!({ "fabricloader": dependency });
+        java_workshop::inspect_jar(&jar(&[(
+            "fabric.mod.json",
+            &serde_json::to_vec(&metadata).unwrap(),
+        )]))
+        .unwrap()
+    };
+    let project = make(serde_json::json!([">=0.15.0 <0.17.0", ">=0.20.0 <0.21.0"]));
+    assert!(project.supports_fabric_loader("0.20.1"));
+    assert!(!project.supports_fabric_loader("0.19.0"));
+    assert!(!project.supports_fabric_loader("invalid"));
+    assert!(!make(serde_json::json!([">=0.15", 42])).supports_fabric_loader("0.20.1"));
+    assert!(
+        !java_workshop::inspect_jar(&jar(&[("fabric.mod.json", METADATA)]))
+            .unwrap()
+            .supports_fabric_loader("0.20.1")
+    );
+}
+
+#[test]
 fn bytecode_only_is_explicit_and_cannot_build_without_sources() {
     let bytes = jar(&[
         ("fabric.mod.json", METADATA),

@@ -147,6 +147,35 @@ pub struct JavaProject {
     original_bytecode: BTreeMap<String, Vec<u8>>,
 }
 
+impl JavaProject {
+    /// True only when the imported metadata proves the loader version fits.
+    pub fn supports_fabric_loader(&self, version: &str) -> bool {
+        let Some(value) = self
+            .metadata
+            .get("depends")
+            .and_then(|v| v.get("fabricloader"))
+        else {
+            return false;
+        };
+        let alternatives = match value {
+            serde_json::Value::String(s) => vec![s.clone()],
+            serde_json::Value::Array(items) if !items.is_empty() => {
+                let Some(values) = items
+                    .iter()
+                    .map(|v| v.as_str().map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return false;
+                };
+                values
+            }
+            _ => return false,
+        };
+        crate::content::modcompat::satisfies(crate::content::Loader::Fabric, &alternatives, version)
+            == Some(true)
+    }
+}
+
 fn invalid(message: impl Into<String>) -> Error {
     Error::Other(message.into())
 }
@@ -499,17 +528,27 @@ pub fn decompile(
         )));
     }
     let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).at(&output)?)?;
-    if archive.len() > MAX_FILES + 1 { return Err(invalid("Decompiler produced too many files")); }
+    if archive.len() > MAX_FILES + 1 {
+        return Err(invalid("Decompiler produced too many files"));
+    }
     let mut sources = Vec::new();
     let mut total = 0;
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
         let path = entry.name()?.into_owned();
-        if entry.is_dir() || path == "META-INF/MANIFEST.MF" { continue; }
+        if entry.is_dir() || path == "META-INF/MANIFEST.MF" {
+            continue;
+        }
         validate_path(&path).map_err(|e| invalid(e.to_string()))?;
         let limit = MAX_FILE_BYTES.min(MAX_TOTAL_BYTES - total);
         let mut content = String::new();
-        if entry.size() > limit as u64 || entry.take(limit as u64 + 1).read_to_string(&mut content).at(&output)? > limit {
+        if entry.size() > limit as u64
+            || entry
+                .take(limit as u64 + 1)
+                .read_to_string(&mut content)
+                .at(&output)?
+                > limit
+        {
             return Err(invalid("Decompiler output exceeds source size limit"));
         }
         total += content.len();
@@ -532,6 +571,39 @@ pub fn build(
     javac: &std::path::Path,
     loader_jar: &std::path::Path,
     java_major: u32,
+) -> Result<Vec<u8>> {
+    build_impl(
+        project, sources, minecraft, javac, loader_jar, java_major, None,
+    )
+}
+
+/// Compile against a pinned official or intermediary Minecraft classpath.
+pub fn build_with_minecraft(
+    project: &JavaProject,
+    sources: &[SourcePreview],
+    javac: &std::path::Path,
+    loader_jar: &std::path::Path,
+    classpath: &crate::java_workshop_classpath::MinecraftClasspath,
+) -> Result<Vec<u8>> {
+    build_impl(
+        project,
+        sources,
+        classpath.version(),
+        javac,
+        loader_jar,
+        classpath.java_major(),
+        Some(classpath),
+    )
+}
+
+fn build_impl(
+    project: &JavaProject,
+    sources: &[SourcePreview],
+    minecraft: &str,
+    javac: &std::path::Path,
+    loader_jar: &std::path::Path,
+    java_major: u32,
+    minecraft_classpath: Option<&crate::java_workshop_classpath::MinecraftClasspath>,
 ) -> Result<Vec<u8>> {
     use crate::error::IoContext;
     use std::io::Write;
@@ -561,12 +633,31 @@ pub fn build(
     if !javac.is_file() || !loader_jar.is_file() {
         return Err(invalid("JDK or Fabric loader JAR not found"));
     }
+    let mut paths = vec![loader_jar.as_path()];
+    if let Some(classpath) = minecraft_classpath {
+        paths.push(classpath.checked_path()?);
+    }
+    let compiler_classpath =
+        std::env::join_paths(paths).map_err(|e| invalid(format!("Invalid classpath: {e}")))?;
     let temp = BuildDir::new()?;
     let src = temp.0.join("src");
     let out = temp.0.join("classes");
     std::fs::create_dir(&src).at(&src)?;
     std::fs::create_dir(&out).at(&out)?;
-    let mut files = Vec::new();
+    if !project.entrypoint.split('.').all(|part| {
+        let mut bytes = part.bytes();
+        bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || matches!(b, b'_' | b'$'))
+            && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+    }) {
+        return Err(invalid("Invalid Fabric initializer class name"));
+    }
+    let probe_dir = temp.0.join("probe");
+    std::fs::create_dir(&probe_dir).at(&probe_dir)?;
+    let probe = probe_dir.join("__K0t1kProbe.java");
+    std::fs::write(&probe, format!("final class __K0t1kProbe {{ static net.fabricmc.api.ModInitializer verify() throws Throwable {{ return new {}(); }} }}", project.entrypoint)).at(&probe)?;
+    let mut files = vec![probe];
     for source in sources {
         let path = src.join(&source.path);
         let parent = path
@@ -596,7 +687,7 @@ pub fn build(
         ])
         .arg(java_major.to_string())
         .arg("-classpath")
-        .arg(&loader_jar)
+        .arg(&compiler_classpath)
         .arg("-sourcepath")
         .arg(&src)
         .arg("-d")
@@ -634,8 +725,18 @@ pub fn build(
             String::from_utf8_lossy(&bytes)
         )));
     }
+    let probe_class = out.join("__K0t1kProbe.class");
+    std::fs::remove_file(&probe_class).at(&probe_class)?;
     let mut classes = BTreeMap::new();
     collect_classes(&out, &out, &mut classes)?;
+    if classes
+        .keys()
+        .any(|name| name.starts_with("net/minecraft/") || name.starts_with("net/fabricmc/"))
+    {
+        return Err(invalid(
+            "Project classes may not shadow Minecraft or Fabric classes",
+        ));
+    }
     let entry_class = format!("{}.class", project.entrypoint.replace('.', "/"));
     if !classes.contains_key(&entry_class) {
         return Err(invalid(

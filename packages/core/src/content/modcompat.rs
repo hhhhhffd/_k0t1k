@@ -490,7 +490,7 @@ fn missing_dependencies(relevant: &[&Descriptor], context: &Context) -> Vec<Miss
     missing
 }
 
-pub(super) fn satisfies(loader: Loader, alternatives: &[String], installed: &str) -> Option<bool> {
+pub(crate) fn satisfies(loader: Loader, alternatives: &[String], installed: &str) -> Option<bool> {
     let version = Version::parse(installed)?;
     any_of(alternatives.iter().map(|alternative| match loader {
         Loader::Fabric | Loader::Quilt => matches_semver(alternative, &version),
