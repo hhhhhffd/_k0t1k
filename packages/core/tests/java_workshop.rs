@@ -101,6 +101,43 @@ fn compiles_authored_fabric_initializer() {
 }
 
 #[test]
+#[ignore = "requires trusted Java, javac, official loader and official decompiler"]
+fn decompiles_authored_bytecode_for_review() {
+    let javac = std::path::PathBuf::from(std::env::var_os("WORKSHOP_TEST_JAVAC").unwrap());
+    let java = std::path::PathBuf::from(std::env::var_os("WORKSHOP_TEST_JAVA").unwrap());
+    let loader = std::path::PathBuf::from(std::env::var_os("WORKSHOP_TEST_FABRIC_LOADER").unwrap());
+    let decompiler =
+        std::path::PathBuf::from(std::env::var_os("WORKSHOP_TEST_DECOMPILER").unwrap());
+    let original = java_workshop::new_project();
+    let bytes =
+        java_workshop::build(&original, &original.sources, "1.21.1", &javac, &loader, 21).unwrap();
+    let imported = java_workshop::inspect_jar(&bytes).unwrap();
+    assert!(imported.bytecode_only);
+    let sources = java_workshop::decompile(&imported, &java, &decompiler).unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].path, "workshop/Example.java");
+    assert!(sources[0].content.contains("ModInitializer"));
+    assert!(java_workshop::build(&imported, &sources, "1.21.1", &javac, &loader, 21).is_ok());
+}
+
+#[test]
+fn new_projects_use_distinct_safe_ids_and_packages() {
+    let a = java_workshop::create_project("my-mod", "My Mod").unwrap();
+    let b = java_workshop::create_project("my_mod", "My Other Mod").unwrap();
+    let c = java_workshop::create_project("my_2dmod", "Another Mod").unwrap();
+    assert_ne!(a.entrypoint, b.entrypoint);
+    assert_ne!(a.entrypoint, c.entrypoint);
+    assert_eq!(a.id, "my-mod");
+    assert_eq!(a.name, "My Mod");
+    assert!(a.sources[0].path.starts_with("workshop/"));
+    assert!(a.sources[0].content.contains("package workshop."));
+    for id in ["a", "1mod", "Upper", "a/b", "a.b"] {
+        assert!(java_workshop::create_project(id, "Name").is_err(), "{id}");
+    }
+    assert!(java_workshop::create_project("valid", "\n").is_err());
+}
+
+#[test]
 fn validates_sources_and_case_collisions() {
     let file = |path: &str| SourcePreview {
         path: path.into(),

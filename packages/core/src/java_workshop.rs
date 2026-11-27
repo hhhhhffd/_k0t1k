@@ -144,6 +144,7 @@ pub struct JavaProject {
     metadata: serde_json::Value,
     resources: BTreeMap<String, Vec<u8>>,
     original_classes: BTreeSet<String>,
+    original_bytecode: BTreeMap<String, Vec<u8>>,
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -166,6 +167,7 @@ pub fn inspect_jar(bytes: &[u8]) -> Result<JavaProject> {
     let mut resources = BTreeMap::new();
     let mut source_files = Vec::new();
     let mut original_classes = BTreeSet::new();
+    let mut original_bytecode = BTreeMap::new();
     let mut names = BTreeSet::new();
     let mut total = 0usize;
     for i in 0..jar.len() {
@@ -190,7 +192,20 @@ pub fn inspect_jar(bytes: &[u8]) -> Result<JavaProject> {
             return Err(invalid("Expanded JAR exceeds 32 MiB"));
         }
         if name.ends_with(".class") {
-            original_classes.insert(name);
+            if size > 4 * 1024 * 1024 {
+                return Err(invalid("Class file exceeds 4 MiB"));
+            }
+            let mut data = Vec::new();
+            entry
+                .by_ref()
+                .take(size as u64 + 1)
+                .read_to_end(&mut data)
+                .map_err(|e| invalid(e.to_string()))?;
+            if data.len() != size {
+                return Err(invalid("Incorrect JAR entry size"));
+            }
+            original_classes.insert(name.clone());
+            original_bytecode.insert(name, data);
             continue;
         }
         let source_path = name.strip_prefix("src/main/java/").unwrap_or(&name);
@@ -257,13 +272,7 @@ pub fn inspect_jar(bytes: &[u8]) -> Result<JavaProject> {
         .and_then(|v| v.as_str())
         .ok_or_else(|| invalid("Missing Fabric mod id"))?
         .to_owned();
-    if id.len() < 2
-        || id.len() > 64
-        || !id.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
+    if !valid_mod_id(&id) {
         return Err(invalid("Invalid Fabric mod id"));
     }
     if metadata.get("mixins").is_some()
@@ -317,6 +326,7 @@ pub fn inspect_jar(bytes: &[u8]) -> Result<JavaProject> {
         metadata,
         resources,
         original_classes,
+        original_bytecode,
     })
 }
 
@@ -346,6 +356,48 @@ fn allowed_resource(name: &str) -> bool {
     }
 }
 
+fn valid_mod_id(id: &str) -> bool {
+    (2..=64).contains(&id.len())
+        && id.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+}
+
+/// Create an explicitly owned starter with a mod-specific package and identity.
+pub fn create_project(id: &str, name: &str) -> Result<JavaProject> {
+    if !valid_mod_id(id) {
+        return Err(invalid("Invalid Fabric mod id"));
+    }
+    if name.trim().is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
+        return Err(invalid("Mod name must be 1–80 printable characters"));
+    }
+    let mut package_suffix = String::from("m");
+    for byte in id.bytes() {
+        match byte {
+            b'_' => package_suffix.push_str("_5f"),
+            b'-' => package_suffix.push_str("_2d"),
+            _ => package_suffix.push(char::from(byte)),
+        }
+    }
+    let package = format!("workshop.{package_suffix}");
+    let entrypoint = format!("{package}.Example");
+    let mut project = new_project();
+    project.id = id.to_owned();
+    project.name = name.to_owned();
+    project.entrypoint = entrypoint.clone();
+    project.metadata["id"] = id.into();
+    project.metadata["name"] = name.into();
+    project.metadata["entrypoints"]["main"] = serde_json::json!([entrypoint]);
+    project.sources = vec![SourcePreview {
+        path: format!("workshop/{package_suffix}/Example.java"),
+        content: format!(
+            "package {package};\n\nimport net.fabricmc.api.ModInitializer;\n\npublic class Example implements ModInitializer {{\n    @Override public void onInitialize() {{}}\n}}\n"
+        ),
+    }];
+    Ok(project)
+}
+
 /// Create a new, explicitly owned starter, unrelated to any imported mod.
 pub fn new_project() -> JavaProject {
     let metadata = serde_json::json!({
@@ -358,8 +410,146 @@ pub fn new_project() -> JavaProject {
         id: "workshop_example".into(), name: "Workshop Example".into(),
         entrypoint: "workshop.Example".into(),
         sources: vec![SourcePreview { path: "workshop/Example.java".into(), content: "package workshop;\n\nimport net.fabricmc.api.ModInitializer;\n\npublic class Example implements ModInitializer {\n    @Override public void onInitialize() {}\n}\n".into() }],
-        bytecode_only: false, metadata, resources: BTreeMap::new(), original_classes: BTreeSet::new(),
+        bytecode_only: false, metadata, resources: BTreeMap::new(), original_classes: BTreeSet::new(), original_bytecode: BTreeMap::new(),
     }
+}
+
+/// Recover candidate Java sources for explicit user review. The caller must
+/// independently verify the Java runtime and pinned official decompiler JAR.
+/// Imported classes are passed as data, never as classpath or executable code.
+pub fn decompile(
+    project: &JavaProject,
+    java_bin: &std::path::Path,
+    verified_decompiler: &std::path::Path,
+) -> Result<Vec<SourcePreview>> {
+    use crate::error::IoContext;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    if project.original_bytecode.is_empty() {
+        return Err(invalid("The imported JAR contains no class files"));
+    }
+    if !java_bin.is_absolute() || !verified_decompiler.is_absolute() {
+        return Err(invalid(
+            "Trusted absolute Java and decompiler paths are required",
+        ));
+    }
+    let java = java_bin.canonicalize().at(java_bin)?;
+    let decompiler = verified_decompiler.canonicalize().at(verified_decompiler)?;
+    if !java.is_file() || !decompiler.is_file() {
+        return Err(invalid("Java or verified decompiler not found"));
+    }
+    let temp = BuildDir::new()?;
+    let input = temp.0.join("input");
+    let output = temp.0.join("output");
+    std::fs::create_dir(&input).at(&input)?;
+    std::fs::create_dir(&output).at(&output)?;
+    for (name, data) in &project.original_bytecode {
+        let path = input.join(name);
+        let parent = path.parent().ok_or_else(|| invalid("Invalid class path"))?;
+        std::fs::create_dir_all(parent).at(parent)?;
+        std::fs::write(&path, data).at(&path)?;
+    }
+    let diagnostics = temp.0.join("decompiler.txt");
+    let log = std::fs::File::create(&diagnostics).at(&diagnostics)?;
+    let log2 = log.try_clone().at(&diagnostics)?;
+    let mut cmd = Command::new(&java);
+    cmd.env_clear()
+        .current_dir(&temp.0)
+        .args(["-Xmx256m", "-XX:ActiveProcessorCount=1", "-jar"])
+        .arg(&decompiler)
+        .args([
+            "--folder",
+            "--thread-count=1",
+            "--include-classpath=0",
+            "--dump-bytecode-on-error=0",
+            "--dump-exception-on-error=0",
+        ])
+        .arg(&input)
+        .arg(&output)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log2));
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        cmd.env("SystemRoot", root);
+    }
+    let mut child = cmd.spawn().at(&java)?;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().at(&java)? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().at(&java)?;
+            child.wait().at(&java)?;
+            return Err(invalid("Decompiler timed out after 60 seconds"));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    if !status.success() {
+        let mut bytes = Vec::new();
+        std::fs::File::open(&diagnostics)
+            .at(&diagnostics)?
+            .take(64 * 1024)
+            .read_to_end(&mut bytes)
+            .at(&diagnostics)?;
+        return Err(invalid(format!(
+            "Decompiler failed: {}",
+            String::from_utf8_lossy(&bytes)
+        )));
+    }
+    let mut sources = Vec::new();
+    collect_decompiled_sources(&output, &output, &mut sources)?;
+    if sources.is_empty() {
+        return Err(invalid("Decompiler produced no Java sources"));
+    }
+    validate_sources(&sources)?;
+    Ok(sources)
+}
+
+fn collect_decompiled_sources(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+    sources: &mut Vec<SourcePreview>,
+) -> Result<()> {
+    use crate::error::IoContext;
+    for entry in std::fs::read_dir(dir).at(dir)? {
+        let entry = entry.at(dir)?;
+        let path = entry.path();
+        let ty = entry.file_type().at(&path)?;
+        if ty.is_dir() {
+            collect_decompiled_sources(root, &path, sources)?;
+        } else if ty.is_file() {
+            if sources.len() >= MAX_FILES {
+                return Err(invalid("Decompiler produced too many files"));
+            }
+            let name = path
+                .strip_prefix(root)
+                .map_err(|e| invalid(e.to_string()))?
+                .to_str()
+                .ok_or_else(|| invalid("Invalid decompiler output path"))?
+                .replace('\\', "/");
+            validate_path(&name).map_err(|e| invalid(e.to_string()))?;
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)
+                .at(&path)?
+                .take(MAX_FILE_BYTES as u64 + 1)
+                .read_to_end(&mut bytes)
+                .at(&path)?;
+            if bytes.len() > MAX_FILE_BYTES {
+                return Err(invalid("Decompiler output exceeds source size limit"));
+            }
+            let content =
+                String::from_utf8(bytes).map_err(|_| invalid("Decompiler output is not UTF-8"))?;
+            sources.push(SourcePreview {
+                path: name,
+                content,
+            });
+        } else {
+            return Err(invalid("Unexpected decompiler output"));
+        }
+    }
+    Ok(())
 }
 
 /// Build only from supplied sources. The caller must independently verify the
