@@ -61,6 +61,8 @@ pub struct CrashInfo {
     pub exit_code: Option<i32>,
     /// A Minecraft crash report or JVM crash log written during the session.
     pub crash_report: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archive_id: Option<String>,
 }
 
 /// Log and identity of a session, kept after the game exits (see [`KEPT_FINISHED_SESSIONS`]).
@@ -463,7 +465,7 @@ mod tests {
         state.record_log(session, "stdout", "startup info");
         state.record_log(session, "stdout", &"x".repeat(500));
         state.record_log(session, "stderr", "Caused by: broken mod");
-        state.set_crash(session, CrashInfo { exit_code: Some(1), crash_report: None });
+        state.set_crash(session, CrashInfo { exit_code: Some(1), crash_report: None, archive_id: None });
         let (_, text, _) = state.ai_crash_material(session, 100).unwrap();
         assert!(text.len() <= 100);
         assert!(text.contains("startup info"));

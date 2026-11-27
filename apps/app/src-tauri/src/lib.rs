@@ -8,6 +8,7 @@ mod clients;
 mod cmdline;
 mod content;
 mod customization;
+mod crash_archive;
 mod datadir;
 mod discord;
 mod error;
@@ -118,6 +119,10 @@ pub fn run() {
             ai::ai_test_connection,
             ai::prepare_ai_crash,
             ai::analyze_ai_crash,
+            ai::prepare_archived_crash,
+            ai::analyze_archived_crash,
+            crash_archive::list_crash_archive,
+            crash_archive::get_crash_archive,
             ai_catalog::ai_catalog_query,
             ai_modpack::plan_ai_modpack,
             workshop::workshop_status,

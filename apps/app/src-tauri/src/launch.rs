@@ -398,15 +398,15 @@ async fn run_session(
     }
     // Windows reports a killed process as exit code 1, so the code alone cannot tell a kill apart.
     let killed = state.kill_requested(session_id);
-    let crash = if killed || exit_code == Some(0) {
+    let mut crash = if killed || exit_code == Some(0) {
         None
     } else {
         let game_dir = instance.game_dir(&state.paths);
         let report = blocking(move || Ok(find_crash_report(&game_dir, spawned_at))).await.ok().flatten();
         if let Some(report) = &report {
-            log.line("launcher", &tr_fmt!("Crash report found: {}", "Найден отчёт о сбое: {}", report.display()));
+            log.line_without_archive("launcher", &tr_fmt!("Crash report found: {}", "Найден отчёт о сбое: {}", report.display()));
         }
-        Some(CrashInfo { exit_code, crash_report: report.map(|path| path.display().to_string()) })
+        Some(CrashInfo { exit_code, crash_report: report.map(|path| path.display().to_string()), archive_id: None })
     };
     let message = if killed {
         tr("The game was stopped by force", "Игра была завершена принудительно").to_owned()
@@ -416,7 +416,15 @@ async fn run_session(
             None => tr("The game was ended by a signal", "Игра была завершена сигналом").to_owned(),
         }
     };
-    if let Some(crash) = &crash {
+    if let Some(crash) = &mut crash {
+        if let Some(capture) = log.capture() {
+            capture.line(&message);
+            let secrets = state.upload_material(session_id).map(|(_, _, secrets)| secrets).unwrap_or_default();
+            match capture.save(state.paths.root(), &id, &instance.name, session_id, started_at, exit_code, &instance.game_dir(&state.paths), if direct_launch { handle.pid() } else { None }, spawned_at, &secrets) {
+                Ok(id) => crash.archive_id = Some(id),
+                Err(error) => tracing::error!("cannot save crash archive: {error}"),
+            }
+        }
         state.set_crash(session_id, crash.clone());
     }
     session.end(&message, exit_code);

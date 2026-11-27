@@ -173,6 +173,7 @@ pub struct GameLog {
     state: AppState,
     session_id: SessionId,
     lines: mpsc::UnboundedSender<LogLine>,
+    capture: Option<crate::crash_archive::Capture>,
 }
 
 impl GameLog {
@@ -192,8 +193,14 @@ impl GameLog {
                 }
             }
         });
-        Self { state: state.clone(), session_id, lines }
+        let capture = match crate::crash_archive::Capture::new(state.paths.root()) {
+            Ok(capture) => Some(capture),
+            Err(error) => { tracing::error!("cannot capture session log for crash archive: {error}"); None }
+        };
+        Self { state: state.clone(), session_id, lines, capture }
     }
+
+    pub fn capture(&self) -> Option<&crate::crash_archive::Capture> { self.capture.as_ref() }
 
     pub fn add_secret(&self, secret: &str) {
         self.state.add_log_secret(self.session_id, secret);
@@ -201,7 +208,17 @@ impl GameLog {
 
     /// `stream` is `stdout`, `stderr` or `launcher` (the launcher's own messages).
     pub fn line(&self, stream: &'static str, line: &str) {
+        self.record(stream, line, true);
+    }
+
+    // The legacy report search is not session-specific, so its result must not enter the archive.
+    pub fn line_without_archive(&self, stream: &'static str, line: &str) {
+        self.record(stream, line, false);
+    }
+
+    fn record(&self, stream: &'static str, line: &str, archive: bool) {
         let entry = self.state.record_log(self.session_id, stream, line);
+        if archive && let Some(capture) = &self.capture { capture.line(&entry.line); }
         if self.lines.send(entry).is_err() {
             tracing::warn!("game log is closed, dropping: {line}");
         }
