@@ -1,0 +1,20 @@
+export const migrationStrings = {
+  ru: {
+    title: 'Перенести на…', target: 'Выберите целевую версию', review: 'Проверить моды', back: 'Назад',
+    description: 'Будет создан отдельный экземпляр. Оригинал не изменится. Локальные миры и другие файлы копируются, кроме mods, coremods и config. Общие папки и их содержимое не копируются и не подключаются.',
+    checking: 'Поиск совместимых версий…', retry: 'Повторить проверку', found: 'Найдена версия', not_found: 'Совместимая версия не найдена', check_failed: 'Ошибка проверки', disabled: 'Плагин Migrator выключен',
+    plugin: 'Включить плагин в настройках', pending: 'Перед созданием повторите проверку всех модов с ошибкой или включите Migrator.',
+    noMods: 'В исходном экземпляре нет включённых модов.', create: 'Создать копию и установить выбранные', creating: 'Создание и установка…',
+    installError: 'Не удалось установить', blocked: 'Заблокированные файлы', unresolved: 'Неразрешённые зависимости', done: 'Копия создана', open: 'Открыть копию', workshop: 'Открыть в ИИ-мастерской',
+    onlyMissing: 'ИИ-мастерская доступна только для мода, совместимая версия которого не найдена.', choose: 'Выберите другую версию Minecraft или загрузчика.',
+  },
+  en: {
+    title: 'Migrate to…', target: 'Choose the target version', review: 'Check mods', back: 'Back',
+    description: 'A separate instance will be created; the original stays unchanged. Local worlds and other files are copied except mods, coremods and config. Shared folders and their contents are not copied or linked.',
+    checking: 'Looking for compatible versions…', retry: 'Retry check', found: 'Version found', not_found: 'No compatible version found', check_failed: 'Check failed', disabled: 'Migrator plugin is disabled',
+    plugin: 'Enable plugin in settings', pending: 'Retry failed checks or enable Migrator before creating the copy.',
+    noMods: 'There are no enabled mods in the source instance.', create: 'Create copy and install selected', creating: 'Creating and installing…',
+    installError: 'Could not install', blocked: 'Blocked files', unresolved: 'Unresolved dependencies', done: 'Copy created', open: 'Open copy', workshop: 'Open in AI workshop',
+    onlyMissing: 'The AI workshop is available only for mods with no compatible version found.', choose: 'Choose a different Minecraft or loader version.',
+  },
+} as const

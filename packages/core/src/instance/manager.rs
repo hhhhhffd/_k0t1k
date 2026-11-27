@@ -214,6 +214,16 @@ impl InstanceManager {
     }
 
     pub fn copy(&self, id: &str, new_name: &str, options: &CopyOptions) -> Result<Instance> {
+        self.copy_inner(id, new_name, options, None)
+    }
+
+    /// Creates a staged, independent copy with new components and no original mods or shared links.
+    pub fn migration_copy(&self, id: &str, new_name: &str, components: Vec<ComponentSpec>) -> Result<Instance> {
+        let options = CopyOptions { copy_mods: false, keep_playtime: false, ..CopyOptions::default() };
+        self.copy_inner(id, new_name, &options, Some(components))
+    }
+
+    fn copy_inner(&self, id: &str, new_name: &str, options: &CopyOptions, components: Option<Vec<ComponentSpec>>) -> Result<Instance> {
         let _guard = self.guard();
         let source = self.get(id)?;
         let source_game_dir = source.game_dir(&self.paths);
@@ -257,8 +267,14 @@ impl InstanceManager {
                 instance.playtime = Playtime::default();
                 instance.last_played = None;
             }
-            for folder in &instance.shared_folders {
-                enable_shared(&self.paths, &game_dir, *folder)?;
+            if let Some(components) = components {
+                instance.components = components;
+                instance.managed_pack = None;
+                instance.shared_folders.clear();
+            } else {
+                for folder in &instance.shared_folders {
+                    enable_shared(&self.paths, &game_dir, *folder)?;
+                }
             }
             Ok(instance)
         })
@@ -615,6 +631,26 @@ mod tests {
             let full = manager.copy("Source", "Full", &CopyOptions::default()).unwrap();
             assert!(full.game_dir(manager.paths()).join("saves/w/level.dat").is_file());
             assert_eq!(full.playtime.total_secs, 60);
+        }
+
+        #[test]
+        fn migration_copy_keeps_source_and_excludes_mods_and_shared_links() {
+            let (_dir, manager) = manager();
+            let source = manager.create(new_instance("Source")).unwrap();
+            let game = source.game_dir(manager.paths());
+            for file in ["mods/a.jar", "coremods/b.jar", "config/c.toml", "saves/w/level.dat"] {
+                write(game.join(file), file);
+            }
+            let components = vec![ComponentSpec { uid: "net.minecraft".into(), version: "1.20.1".into(), dependency_only: false, disabled: false }];
+            let copy = manager.migration_copy("Source", "Migrated", components.clone()).unwrap();
+            let target = copy.game_dir(manager.paths());
+            assert!(target.join("saves/w/level.dat").is_file());
+            for excluded in ["mods", "coremods", "config", "resourcepacks", "shaderpacks"] {
+                assert!(!target.join(excluded).exists(), "{excluded}");
+            }
+            assert!(game.join("mods/a.jar").is_file());
+            assert_eq!(copy.components[0].version, components[0].version);
+            assert!(copy.shared_folders.is_empty());
         }
 
         #[test]

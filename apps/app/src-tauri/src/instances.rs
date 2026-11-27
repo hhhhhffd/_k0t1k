@@ -128,6 +128,21 @@ pub async fn copy_instance(state: State<'_, AppState>, instance_id: String, name
 }
 
 #[tauri::command]
+pub async fn create_migration_copy(app: AppHandle, state: State<'_, AppState>, instance_id: String, name: String, minecraft_version: String, loader: LoaderChoice) -> CommandResult<InstanceView> {
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        return Err(AppError::new("the instance name is empty"));
+    }
+    let _edit = state.edit_stopped_instance(&instance_id)?;
+    let specs = vec![spec(MINECRAFT_UID, minecraft_version), spec(meta_loader(loader.id).uid(), loader.version)];
+    let (components, _) = game::resolve(&state.paths, &state.http, specs.clone()).await?;
+    let manager = state.instances.clone();
+    let instance = blocking(move || manager.migration_copy(&instance_id, &name, specs)).await?;
+    game::spawn_game_install(app, state.inner().clone(), instance.clone(), components);
+    Ok(instance.into())
+}
+
+#[tauri::command]
 pub async fn set_instance_group(state: State<'_, AppState>, instance_id: String, group: Option<String>) -> CommandResult<InstanceView> {
     let manager = state.instances.clone();
     Ok(blocking(move || manager.set_group(&instance_id, group)).await?.into())

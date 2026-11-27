@@ -1,10 +1,11 @@
-import { Copy, FileArchive, Flame, FolderOpen, Package, Pencil, Play, Puzzle, RefreshCw, Square, Tag, TextCursorInput, Trash2, Upload } from '@lucide/vue'
+import { Copy, FileArchive, GitBranch, Flame, FolderOpen, Package, Pencil, Play, Puzzle, RefreshCw, Square, Tag, TextCursorInput, Trash2, Upload } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { openInstanceFolder } from '../api/commands'
 import type { ExportFormat, Instance } from '../api/types'
 import type { MenuItem } from '../components/ContextMenu.vue'
-import { t } from '../i18n'
+import { language, t } from '../i18n'
+import { migrationStrings } from '../components/migrationStrings'
 import { useInstancesStore } from '../stores/instances'
 import { useLayoutStore } from '../stores/layout'
 import { useSettingsStore } from '../stores/settings'
@@ -27,6 +28,7 @@ export function useInstanceActions(targetsOf: (inst: Instance) => Instance[] = (
   const exportMenu = ref<{ x: number; y: number; instance: Instance } | null>(null)
   const exporting = ref<{ format: ExportFormat; instance: Instance } | null>(null)
   const packUpdate = ref<Instance | null>(null)
+  const migrating = ref<Instance | null>(null)
 
   const launch = (inst: Instance) => void tasks.guard(() => store.launch(inst.id, settings.settings?.selectedAccountId ?? undefined))
 
@@ -47,6 +49,7 @@ export function useInstanceActions(targetsOf: (inst: Instance) => Instance[] = (
       { label: t.panel.folder, icon: FolderOpen, iconKey: 'folder', action: () => void tasks.guard(() => openInstanceFolder(inst.id)) },
       { label: t.transfer.export, icon: Upload, iconKey: 'export', action: () => (exportMenu.value = { ...lastPointer, instance: inst }) },
       ...(inst.managedPack ? [{ label: t.pack.check, icon: RefreshCw, iconKey: 'update', action: () => (packUpdate.value = inst) }] : []),
+      { label: migrationStrings[language.value].title, icon: GitBranch, disabled: running, action: () => (migrating.value = inst) },
       { label: t.library.copy, icon: Copy, iconKey: 'copy', action: () => (dialog.value = { kind: 'copy', instance: inst }) },
       { label: t.library.delete, icon: Trash2, iconKey: 'delete', danger: true, separatorBefore: true, action: () => (deleting.value = targetsOf(inst)) },
     ]
@@ -88,7 +91,7 @@ export function useInstanceActions(targetsOf: (inst: Instance) => Instance[] = (
     })
   }
 
-  return { dialog, deleting, exportMenu, exporting, packUpdate, launch, rememberPointer, actionsFor, exportItems, submitPrompt, confirmDelete }
+  return { dialog, deleting, exportMenu, exporting, packUpdate, migrating, launch, rememberPointer, actionsFor, exportItems, submitPrompt, confirmDelete }
 }
 
 export type InstanceActions = ReturnType<typeof useInstanceActions>

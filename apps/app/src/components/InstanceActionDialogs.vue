@@ -6,6 +6,7 @@ import ConfirmDialog from './ConfirmDialog.vue'
 import ContextMenu from './ContextMenu.vue'
 import ExportDialog from './ExportDialog.vue'
 import PackUpdateDialog from './PackUpdateDialog.vue'
+import MigrationDialog from './MigrationDialog.vue'
 import PromptDialog from './PromptDialog.vue'
 
 /** The menus and dialogs opened by the actions of `useInstanceActions`. */
@@ -13,7 +14,7 @@ const props = defineProps<{ actions: InstanceActions }>()
 const emit = defineEmits<{ deleted: [] }>()
 const store = useInstancesStore()
 // top-level refs, so the template unwraps them
-const { dialog, deleting, exportMenu, exporting, packUpdate, exportItems, submitPrompt } = props.actions
+const { dialog, deleting, exportMenu, exporting, packUpdate, migrating, exportItems, submitPrompt } = props.actions
 
 async function confirmDelete() {
   await props.actions.confirmDelete()
@@ -24,6 +25,7 @@ async function confirmDelete() {
 <template>
   <ContextMenu v-if="exportMenu" :x="exportMenu.x" :y="exportMenu.y" :items="exportItems" @close="exportMenu = null" />
   <ExportDialog v-if="exporting" :instance="exporting.instance" :format="exporting.format" @close="exporting = null" />
+  <MigrationDialog v-if="migrating" :instance="migrating" @close="migrating = null" />
   <PackUpdateDialog v-if="packUpdate?.managedPack" :instance="packUpdate" @close="packUpdate = null" />
   <PromptDialog
     v-if="dialog"
