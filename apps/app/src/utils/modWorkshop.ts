@@ -13,6 +13,8 @@ export interface WorkshopRequest {
 
 // A desktop file path is a navigation handoff, not a URL parameter or a saved preference.
 export const workshopRequest = shallowRef<WorkshopRequest | null>(null)
+// Only the display name is needed for the menu's resume link, never the Java sources.
+export const openProjectName = shallowRef<string | null>(null)
 export function openModWorkshop(router: Router, request: WorkshopRequest) {
   workshopRequest.value = { ...request }
   return router.push({ name: 'ai', hash: '#workshop' })

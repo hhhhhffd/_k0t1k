@@ -79,8 +79,7 @@ function showLogs(crash: GameCrashed) {
 </script>
 
 <template>
-  <section ref="section" class="flex flex-col gap-4" :aria-label="t.crash.title">
-    <h2 class="text-lg font-semibold">{{ t.crash.title }}</h2>
+  <section ref="section" class="flex flex-col gap-4" :aria-label="t.aiPage.diagnostics">
     <CrashArchive ref="archiveView" @configure="emit('configure', $event)" @listed="archivedIds = $event" />
     <h3 v-if="liveCrashes.length" class="font-semibold">{{ crashArchiveStrings[language].live }}</h3>
     <ul v-if="liveCrashes.length" class="flex flex-col gap-3">

@@ -25,12 +25,6 @@ export interface ClientTerms {
   accepted: boolean
 }
 
-export type WorkshopTarget = '1.20.1' | '1.21.1'
-export interface WorkshopInfo {
-  ticket: number; name: string; recipes: string[]; imported: boolean; issue: string | null; builtFor: WorkshopTarget | null
-}
-export interface WorkshopOrigin { catalog: string; title: string; sources: string | null }
-
 export interface InstanceComponent {
   uid: string
   version: string

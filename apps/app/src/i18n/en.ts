@@ -691,15 +691,8 @@ export const en = {
     playOn: 'Launch the game and join this server',
   },
   ai: { credentials: 'API key or access token', advanced: 'Advanced connection settings', selectModel: 'Select a model', refreshModels: 'Refresh', loadingModels: 'Loading models…', modelsFailed: 'Could not load models. Retry or enter a model manually', saveConnection: 'Save the connection or key before loading models.', connectForModels: 'Save a connection and key to load models.', noModels: 'No models returned. Enter a model manually.', modelsHint: 'Some providers list all models, including models that cannot be used for chat.', manualModel: 'Model ID (manual entry)', provider: 'Provider', model: 'Model', endpoint: 'API URL', key: 'API key or access token', keyHint: 'Optional; kept only for this launcher session. Leave blank to keep the saved key.', savedKey: 'Session key saved', clearKey: 'Clear session key', save: 'Save', test: 'Test connection', saved: 'Settings saved.', tested: 'Connection successful.', error: 'Could not complete the request', configure: 'Configure AI', analyze: 'Analyze with AI', preparing: 'Preparing preview…', preview: 'Review the exact text to send', destination: 'Destination', local: 'Local', remote: 'Remote', send: 'Send for analysis', sending: 'Analyzing…', retry: 'Try again', reopen: 'Return to crash', notConfigured: 'Configure AI before analyzing this crash.', unsaved: 'Save changes before testing.' },
-  aiPage: { noCrash: 'No launch errors yet.', ready: 'AI is configured. Return to the crash to continue the analysis.', diagnostics: 'Crash diagnosis' },
-  aiPack: { compatibility: 'Only client-compatible releases for your Minecraft version and loader are shown. Dependencies are checked during installation.', description: 'Describe your modpack', example: 'Exploration and magic with friends', send: 'Send and find mods', destination: 'Send to', configure: 'Configure a provider in AI, then refresh.', refresh: 'Refresh settings', choose: 'Choose a Minecraft version and mod loader first.', results: 'Mods to install', unavailable: 'Could not find compatible versions', empty: 'No compatible mods found. Try a different description or version.', stale: 'The selection changed. Send the description again.', create: 'Create and install', partial: 'The instance was created, but some mods or dependencies could not be installed. Open the instance and check tasks.', failed: 'Failed', unresolved: 'Unresolved dependencies', installing: 'Installing modpack…' },
-  workshop: {
-    title: 'Fabric recipe tool', intro: 'Create or port a Fabric mod with shapeless recipes. Projects stay in memory; no tools are installed and no mod code is run.',
-    pick: 'Open a local JAR', prompt: 'What should the recipe craft?', generate: 'Generate and test with AI', configure: 'Choose a model in AI, then refresh here.', refresh: 'Refresh AI settings',
-    target: 'Target Minecraft version', build: 'Build and check JAR', tested: 'The built JAR passed the recipe format and round-trip checks. Minecraft was not launched.',
-    export: 'Save a new JAR…', exported: 'JAR saved separately. The original was not changed.', clear: 'Clear workshop', clearText: 'Discard this session and its build? The original mod and any explicitly exported JAR stay untouched. A message already sent to an AI provider cannot be recalled.',
-    lookup: 'Look up source project', lookupHint: 'Only file fingerprints are sent to Modrinth and, when available, CurseForge. The JAR is not uploaded.', noMatch: 'No verified catalog match.', source: 'Open source repository', noSource: 'No source link listed.', recipes: 'Recipes', unavailable: 'This JAR cannot be ported by the recipe workshop.',
-  },
+  aiPage: { noCrash: 'No launch errors yet.', ready: 'Your model is ready. Return to the crash to continue the analysis.', diagnostics: 'Crash diagnosis', modelSettings: 'Connection and model', allTools: 'All tools', toWorkshop: 'Return to workshop' },
+  aiPack: { compatibility: 'Only client-compatible releases for your Minecraft version and loader are shown. Dependencies are checked during installation.', description: 'Describe your modpack', example: 'Exploration and magic with friends', send: 'Send and find mods', destination: 'Send to', configure: 'Choose a model in Neural network, then refresh.', refresh: 'Refresh settings', choose: 'Choose a Minecraft version and mod loader first.', results: 'Mods to install', unavailable: 'Could not find compatible versions', empty: 'No compatible mods found. Try a different description or version.', stale: 'The selection changed. Send the description again.', create: 'Create and install', partial: 'The instance was created, but some mods or dependencies could not be installed. Open the instance and check tasks.', failed: 'Failed', unresolved: 'Unresolved dependencies', installing: 'Installing modpack…' },
   aiSetup: {
     connection: 'Connection', plan: 'Use your plan', local: 'On this device', api: 'API key',
     continueTitle: 'Use your ChatGPT plan', planHint: 'Sign in in your browser. Launcher requests will count toward your ChatGPT plan limits.',
@@ -725,7 +718,7 @@ export const en = {
     example: 'For example, my game is slow in large worlds',
     search: 'Send and search',
     destination: 'Send only this description to',
-    configure: 'Set up a provider in AI, or use the regular search.',
+    configure: 'Choose a model in Neural network, or use the regular search.',
   },
   crash: {
     title: 'The game crashed',
@@ -888,7 +881,7 @@ export const en = {
     title: 'Settings',
     sections: {
       java: 'Java', memory: 'Memory', jvm: 'JVM arguments', window: 'Window', commands: 'Commands',
-      ai: 'AI', behavior: 'Behavior', sharedFolders: 'Shared folders', appearance: 'Appearance', storage: 'Storage', about: 'About', network: 'Network',
+      ai: 'Neural network', behavior: 'Behavior', sharedFolders: 'Shared folders', appearance: 'Appearance', storage: 'Storage', about: 'About', network: 'Network',
     },
     proxyEnable: 'Use a launcher proxy',
     proxyType: 'Proxy type',

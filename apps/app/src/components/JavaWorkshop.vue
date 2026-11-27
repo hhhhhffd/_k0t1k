@@ -14,8 +14,8 @@ import AiAnswer from './AiAnswer.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import SelectMenu from './SelectMenu.vue'
 
-const props = defineProps<{ active: boolean }>()
-const emit = defineEmits<{ configure: [] }>()
+const props = defineProps<{ active: boolean; entryMode?: 'new' | 'port' }>()
+const emit = defineEmits<{ configure: []; projectChange: [name: string | null] }>()
 const strings = computed(() => javaWorkshopText[language.value])
 const instances = useInstancesStore()
 const project = ref<JavaDraft | null>(null)
@@ -34,6 +34,7 @@ const mods = ref<LocalResource[]>([])
 const versions = ref<MinecraftVersion[]>([])
 const busy = ref(false)
 const message = ref('')
+const task = ref('')
 const diagnostics = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -48,8 +49,20 @@ const fileOptions = computed(() => [...new Set([sourceFile.value, ...mods.value.
 const invalidId = computed(() => !!modId.value.trim() && !/^[a-z][a-z0-9_-]{1,63}$/.test(modId.value.trim()))
 const canStart = computed(() => api.isTauri && !!target.value && !blockedLoader.value && (mode.value === 'new' ? !invalidId.value : external.value || !sourceInstance.value || !!sourceFile.value))
 
+watch(() => [props.active, props.entryMode] as const, ([visible, entry], previous) => {
+  if (!visible) { confirm.value = null; return }
+  if (!entry) {
+    if (project.value && !workshopRequest.value) editingTarget.value = false
+    return
+  }
+  if (previous?.[0] && previous[1] === entry) return
+  workshopRequest.value = null
+  sourceInstance.value = ''; sourceFile.value = ''; external.value = false
+  mode.value = entry
+  editingTarget.value = true
+}, { immediate: true })
 watch(() => props.active, async visible => {
-  if (!visible) return
+  if (!visible || !api.isTauri) return
   try { ai.value = await api.getAiSettings() } catch (cause) { ai.value = undefined; error.value = errorMessage(cause) }
 })
 watch(workshopRequest, request => {
@@ -64,7 +77,7 @@ watch(workshopRequest, request => {
 }, { immediate: true })
 watch(sourceInstance, async (id, _previous, onCleanup) => {
   mods.value = []
-  if (!id) return
+  if (!id || !api.isTauri) return
   let active = true
   onCleanup(() => { active = false })
   try { const found = await api.listLocalResources(id, 'mod'); if (active) mods.value = found }
@@ -78,7 +91,9 @@ async function run(action: () => Promise<void>) {
   try { await action() } catch (cause) { error.value = errorMessage(cause) } finally { busy.value = false }
 }
 onMounted(() => run(async () => {
-  if (api.isTauri) project.value = await desk.status()
+  if (!api.isTauri) return
+  project.value = await desk.status()
+  emit('projectChange', project.value?.name ?? null)
   ai.value = await api.getAiSettings()
   versions.value = await api.listMinecraftVersions()
   if (!target.value) target.value = project.value?.minecraft ?? versions.value.find(v => v.recommended)?.version ?? versions.value.find(v => v.type === 'release')?.version ?? ''
@@ -94,9 +109,11 @@ function start() {
     const result = await desk.start(project.value?.revision ?? null, target.value, input)
     if (result) {
       project.value = result; editingTarget.value = false; diagnostics.value = false; workshopRequest.value = null
-      message.value = !result.imported ? '' : language.value === 'ru'
+      emit('projectChange', result.name)
+      message.value = task.value.trim() || (!result.imported ? '' : language.value === 'ru'
         ? `Перенеси ${result.name} на Fabric для Minecraft ${result.minecraft}. Сохрани поведение мода и объясни изменения.`
-        : `Port ${result.name} to Fabric for Minecraft ${result.minecraft}. Preserve the mod's behavior and explain the changes.`
+        : `Port ${result.name} to Fabric for Minecraft ${result.minecraft}. Preserve the mod's behavior and explain the changes.`)
+      task.value = ''
     }
   })
 }
@@ -133,33 +150,39 @@ function install() {
 }
 function build() { void run(async () => { const next = await desk.build(project.value!.revision); if (next) project.value = next }) }
 function saveJar() { void run(async () => { if (await desk.export(project.value!.revision)) notice.value = strings.value.saved }) }
-function clear() { confirm.value = null; void run(async () => { await desk.clear(project.value!.revision); project.value = null; message.value = ''; diagnostics.value = false; standalone() }) }
+function clear() { confirm.value = null; void run(async () => { await desk.clear(project.value!.revision); project.value = null; emit('projectChange', null); message.value = ''; diagnostics.value = false; standalone() }) }
 </script>
 
 <template>
   <section class="flex min-w-0 flex-col gap-4" :aria-label="strings.title">
-    <div v-if="selecting" class="card flex flex-col gap-4 p-4 sm:p-5">
-      <p>{{ strings.intro }}</p>
-      <div class="flex flex-wrap gap-2">
-        <button class="btn" :aria-pressed="mode === 'new'" :class="mode === 'new' && 'btn-primary'" :disabled="busy" @click="mode = 'new'"><Plus :size="16" />{{ strings.new }}</button>
-        <button class="btn" :aria-pressed="mode === 'port'" :class="mode === 'port' && 'btn-primary'" :disabled="busy" @click="mode = 'port'"><FolderOpen :size="16" />{{ strings.port }}</button>
+    <div v-if="selecting" class="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(15rem,1fr)]">
+      <div class="card flex min-w-0 flex-col gap-4 p-4 sm:p-5">
+        <div class="flex flex-wrap gap-2" role="group" :aria-label="strings.taskType">
+          <button class="btn" :aria-pressed="mode === 'new'" :class="mode === 'new' && 'btn-primary'" :disabled="busy" @click="mode = 'new'"><Plus :size="16" />{{ strings.new }}</button>
+          <button class="btn" :aria-pressed="mode === 'port'" :class="mode === 'port' && 'btn-primary'" :disabled="busy" @click="mode = 'port'"><FolderOpen :size="16" />{{ strings.port }}</button>
+        </div>
+        <label class="flex min-w-0 flex-col gap-2"><span class="font-semibold">{{ strings.task }}</span><textarea v-model="task" class="input min-h-32" maxlength="4000" :placeholder="strings.example" :disabled="busy" /><span class="text-[12px] text-muted">{{ strings.taskHint }}</span></label>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <template v-if="mode === 'new'">
+            <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ language === 'ru' ? 'Название мода' : 'Mod name' }}</span><input v-model="modName" class="input" maxlength="80" :placeholder="modId || 'Lantern Tools'" :disabled="busy" /></label>
+            <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ language === 'ru' ? 'ID мода' : 'Mod ID' }}</span><input v-model="modId" class="input font-mono" maxlength="64" :placeholder="language === 'ru' ? 'Автоматически' : 'Automatic'" :aria-invalid="invalidId" :disabled="busy" /><span v-if="invalidId" class="text-[12px] text-warn">{{ strings.idHint }}</span></label>
+          </template>
+          <label v-if="mode === 'port' && !external" class="flex min-w-0 flex-col gap-1"><span class="label">{{ strings.origin }}</span><SelectMenu :model-value="sourceInstance" :options="instanceOptions" :disabled="busy" :aria-label="strings.origin" @update:model-value="changeInstance" /></label>
+          <label v-if="mode === 'port' && sourceInstance && !external" class="flex min-w-0 flex-col gap-1"><span class="label">{{ strings.choose }}</span><SelectMenu v-model="sourceFile" :options="fileOptions" searchable :disabled="busy" :placeholder="strings.choose" :aria-label="strings.choose" /></label>
+          <div v-if="mode === 'port' && external" class="min-w-0"><p class="label">{{ strings.origin }}</p><p class="break-all font-mono">{{ sourceFile }}</p></div>
+        </div>
+        <p v-if="!api.isTauri" class="text-muted">{{ strings.desktopOnly }}</p>
+        <div class="flex flex-wrap gap-2"><button class="btn btn-primary" :disabled="busy || !canStart" @click="project ? confirm = 'replace' : start()">{{ mode === 'new' ? strings.begin : strings.open }}</button>
+          <button v-if="blockedLoader" class="btn" :disabled="busy" @click="standalone">{{ strings.new }}</button>
+          <button v-if="project" class="btn" :disabled="busy" @click="editingTarget = false">{{ strings.cancel }}</button>
+        </div>
       </div>
-      <div class="grid items-end gap-3 sm:grid-cols-2">
-        <template v-if="mode === 'new'">
-          <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ language === 'ru' ? 'Название мода' : 'Mod name' }}</span><input v-model="modName" class="input" maxlength="80" :placeholder="modId || 'Lantern Tools'" :disabled="busy" /></label>
-          <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ language === 'ru' ? 'ID мода' : 'Mod ID' }}</span><input v-model="modId" class="input font-mono" maxlength="64" :placeholder="language === 'ru' ? 'Автоматически' : 'Automatic'" :aria-invalid="invalidId" :disabled="busy" /><span v-if="invalidId" class="text-[12px] text-warn">{{ strings.idHint }}</span></label>
-        </template>
-        <label v-if="mode === 'port' && !external" class="flex min-w-0 flex-col gap-1"><span class="label">{{ strings.origin }}</span><SelectMenu :model-value="sourceInstance" :options="instanceOptions" :disabled="busy" :aria-label="strings.origin" @update:model-value="changeInstance" /></label>
-        <label v-if="mode === 'port' && sourceInstance && !external" class="flex min-w-0 flex-col gap-1"><span class="label">{{ strings.choose }}</span><SelectMenu v-model="sourceFile" :options="fileOptions" searchable :disabled="busy" :placeholder="strings.choose" :aria-label="strings.choose" /></label>
-        <p v-if="mode === 'port' && external" class="break-all font-mono">{{ sourceFile }}</p>
-        <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ strings.target }} · {{ blockedLoader || 'Fabric' }}</span><SelectMenu v-model="target" :options="targets" searchable :aria-label="strings.target" :disabled="busy" /></label>
-      </div>
-      <p class="text-muted" :class="blockedLoader && 'text-warn'">{{ blockedLoader ? strings.unsupported : strings.scope }}</p>
-      <p v-if="!api.isTauri" class="text-muted">{{ strings.desktopOnly }}</p>
-      <div class="flex flex-wrap gap-2"><button class="btn btn-primary" :disabled="busy || !canStart" @click="project ? confirm = 'replace' : start()">{{ mode === 'new' ? strings.begin : strings.open }}</button>
-        <button v-if="blockedLoader" class="btn" :disabled="busy" @click="standalone">{{ strings.new }}</button>
-        <button v-if="project" class="btn" :disabled="busy" @click="editingTarget = false; workshopRequest = null">{{ strings.cancel }}</button>
-      </div>
+      <aside class="card flex min-w-0 flex-col gap-4 p-4 sm:p-5" :aria-label="strings.target">
+        <div><p class="label">{{ strings.destination }}</p><p class="mt-1 font-semibold">{{ blockedLoader || 'Fabric' }} <span class="text-muted">· Minecraft</span></p></div>
+        <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ strings.target }}</span><SelectMenu v-model="target" :options="targets" searchable :aria-label="strings.target" :disabled="busy" /></label>
+        <p v-if="blockedLoader" class="text-sm text-warn">{{ strings.unsupported }}</p>
+        <details class="border-t border-line pt-3 text-sm"><summary class="cursor-pointer font-medium">{{ strings.capabilities }}</summary><p class="mt-2 text-muted">{{ strings.scope }}</p></details>
+      </aside>
     </div>
     <template v-else-if="project">
       <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-raised px-4 py-3">

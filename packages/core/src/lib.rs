@@ -28,6 +28,5 @@ pub mod proxy_auth;
 pub mod scancache;
 pub mod settings;
 pub mod update;
-pub mod workshop;
 
 pub use error::{Error, Result};

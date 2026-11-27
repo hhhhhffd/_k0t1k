@@ -7,7 +7,7 @@ export function migrationStrings() {
     enable: 'Включите плагин modpacks-migrator и повторите поиск.', install: 'Установить найденную версию', installed: 'Установлена совместимая версия',
     partial: 'Установка завершена не полностью: проверьте заблокированные файлы и зависимости.',
     noInstall: 'Совместимая версия не установлена. Проверьте заблокированные файлы и зависимости.',
-    workshop: 'Перенести с помощью ИИ', targetChanged: 'Версия Minecraft или загрузчик изменились. Закройте окно и повторите добавление.',
+    workshop: 'Перенести с нейросетью', targetChanged: 'Версия Minecraft или загрузчик изменились. Закройте окно и повторите добавление.',
   } : {
     heading: 'Find compatible versions', checking: 'Searching…', found: 'Compatible version found', missing: 'No compatible version found',
     failed: 'Search failed', disabled: 'Search is disabled or the plugin is not installed', retry: 'Retry search',
