@@ -15,7 +15,6 @@ use k0t1k_core::install::{check_installed, extract_natives, install_game, recons
 use k0t1k_core::instance::servers::{pull_shared, push_shared};
 use k0t1k_core::instance::{EffectiveSettings, Instance, SharedFolder};
 use k0t1k_core::java::ensure_java;
-use k0t1k_core::launch::crash::find_crash_report;
 use k0t1k_core::launch::tuning::tune;
 use k0t1k_core::launch::{LaunchCommand, LaunchOptions, LogFn, LogStream, WindowSize, build_command, spawn_game};
 use k0t1k_core::profile::LaunchProfile;
@@ -24,7 +23,6 @@ use k0t1k_core::profile::library::RuntimeContext;
 use k0t1k_core::mclogs::{self, UploadedLog};
 use k0t1k_core::settings::{Account, GlobalSettings, OnGameLaunch, total_memory_mib};
 use tauri::{AppHandle, State};
-use tauri_plugin_opener::OpenerExt;
 use tokio::process::Command;
 use tokio::sync::watch;
 
@@ -140,30 +138,18 @@ pub fn dismiss_crash(state: State<'_, AppState>, session_id: SessionId) {
     state.dismiss_crash(session_id);
 }
 
-/// Opens the crash report of a crashed session with the system's default program.
-#[tauri::command]
-pub fn open_crash_report(app: AppHandle, state: State<'_, AppState>, session_id: SessionId) -> CommandResult<()> {
-    let (_, report, _) = state.upload_material(session_id).ok_or_else(|| AppError::new("the session is gone"))?;
-    let report = report.ok_or_else(|| AppError::new("the session left no crash report"))?;
-    app.opener().open_path(report, None::<&str>)?;
-    Ok(())
-}
-
-/// Uploads the session's log (and its crash report, if any) to mclo.gs. Only runs on the user's request.
+/// Uploads only this session's log to mclo.gs. Only runs on the user's request.
 #[tauri::command]
 pub async fn upload_game_log(state: State<'_, AppState>, session_id: SessionId) -> CommandResult<UploadedLog> {
-    let (lines, report, secrets) = state.upload_material(session_id).ok_or_else(|| AppError::new("the session is gone"))?;
-    let report = match report {
-        Some(path) => {
-            let bytes = tokio::fs::read(&path).await.map_err(|error| AppError::new(format!("cannot read {path}: {error}")))?;
-            Some(String::from_utf8_lossy(&bytes).into_owned())
-        }
-        None => None,
-    };
+    let material = state.upload_material(session_id).ok_or_else(|| AppError::new("the session is gone"))?;
+    let content = prepare_live_upload(material);
+    Ok(mclogs::upload(&state.http, &content).await?)
+}
+
+fn prepare_live_upload((lines, _, secrets): (Vec<String>, Option<String>, Vec<String>)) -> String {
     let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
     let secrets: Vec<&str> = secrets.iter().map(String::as_str).collect();
-    let content = mclogs::prepare_content(&lines, report.as_deref(), &secrets);
-    Ok(mclogs::upload(&state.http, &content).await?)
+    mclogs::prepare_content(&lines, None, &secrets)
 }
 
 /// Clears the run entry and tells the UI the session stopped when the session task ends without
@@ -401,12 +387,8 @@ async fn run_session(
     let mut crash = if killed || exit_code == Some(0) {
         None
     } else {
-        let game_dir = instance.game_dir(&state.paths);
-        let report = blocking(move || Ok(find_crash_report(&game_dir, spawned_at))).await.ok().flatten();
-        if let Some(report) = &report {
-            log.line_without_archive("launcher", &tr_fmt!("Crash report found: {}", "Найден отчёт о сбое: {}", report.display()));
-        }
-        Some(CrashInfo { exit_code, crash_report: report.map(|path| path.display().to_string()), archive_id: None })
+        // A report selected by timestamp can belong to a different concurrent session.
+        Some(CrashInfo { exit_code, crash_report: None, archive_id: None })
     };
     let message = if killed {
         tr("The game was stopped by force", "Игра была завершена принудительно").to_owned()
@@ -580,6 +562,17 @@ async fn run_hook(name: &str, command_line: &str, game_dir: &Path) -> CommandRes
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_upload_never_reads_an_untrusted_report_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let report = temp.path().join("other-session.txt");
+        std::fs::write(&report, "another session's report").unwrap();
+        let content = prepare_live_upload((vec!["session log secret-token".into()], Some(report.display().to_string()), vec!["secret-token".into()]));
+        assert!(content.contains("session log"));
+        assert!(!content.contains("another session's report"));
+        assert!(!content.contains("secret-token"));
+    }
 
     #[test]
     fn session_directory_never_reuses_existing_files() {

@@ -27,8 +27,7 @@
  *   list_run_states()                                        -> RunSession[]  (live sessions + up to 3 finished ones per instance, `state: 'stopped'`,
  *                                                                              whose log is kept; for a window opened mid-game)
  *   get_game_logs(sessionId)                                 -> GameLogLine[]  (ring buffer of one session, up to MAX_LOG_LINES)
- *   upload_game_log(sessionId)                               -> UploadedLog   (POSTs the redacted log, plus the crash report if any, to mclo.gs; only on a user click)
- *   open_crash_report(sessionId)                             -> void          (errors when the session left no report)
+ *   upload_game_log(sessionId)                               -> UploadedLog   (POSTs only the redacted session log to mclo.gs; only on a user click)
  *   dismiss_crash(sessionId)                                 -> void          (list_run_states stops reporting the crash)
  *
  * Sessions: ids are numbers that grow during the app run and are never reused. Each session has its own natives
@@ -336,7 +335,6 @@ export const killInstance = (instanceId: string) => call<void>('kill_instance', 
 export const listRunStates = () => call<RunSession[]>('list_run_states')
 export const getGameLogs = (sessionId: SessionId) => call<GameLogLine[]>('get_game_logs', { sessionId })
 export const uploadGameLog = (sessionId: SessionId) => call<UploadedLog>('upload_game_log', { sessionId })
-export const openCrashReport = (sessionId: SessionId) => call<void>('open_crash_report', { sessionId })
 export const dismissCrash = (sessionId: SessionId) => call<void>('dismiss_crash', { sessionId })
 
 // ---- versions ----

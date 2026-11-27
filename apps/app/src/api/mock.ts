@@ -764,7 +764,6 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
     case 'kill_instance': await killInstance(a.instanceId as string); return undefined
     case 'list_run_states': return clone([...sessions.values()].map((s) => ({ ...s, crash: crashed.get(s.sessionId) })))
     case 'dismiss_crash': crashed.delete(a.sessionId as SessionId); return undefined
-    case 'open_crash_report': return undefined
     case 'upload_game_log': {
       await sleep(500)
       return { id: 'mock', url: 'https://mclo.gs/mock', raw: 'https://api.mclo.gs/1/raw/mock' } satisfies UploadedLog

@@ -170,7 +170,6 @@ pub fn run() {
             launch::list_run_states,
             launch::get_game_logs,
             launch::dismiss_crash,
-            launch::open_crash_report,
             launch::upload_game_log,
             versions::list_minecraft_versions,
             clients::list_client_versions,
