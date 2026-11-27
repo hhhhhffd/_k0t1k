@@ -13,7 +13,6 @@ pub mod install;
 pub mod instance;
 pub mod java;
 pub mod java_workshop;
-pub mod java_workshop_classpath;
 pub mod launch;
 pub mod mclogs;
 pub mod overlay;
