@@ -13,8 +13,7 @@ import { useTasksStore } from '../stores/tasks'
 import { CLIENT_LABELS, LOADER_LABELS } from '../utils/format'
 import AiModpackDraft from './AiModpackDraft.vue'
 import InstanceIcon, { INSTANCE_ICONS } from './InstanceIcon.vue'
-import LoaderPicker from './LoaderPicker.vue'
-import McVersionList from './McVersionList.vue'
+import InstanceVersionSelection from './InstanceVersionSelection.vue'
 import ModalDialog from './ModalDialog.vue'
 import PackBrowser, { type PackChoice } from './PackBrowser.vue'
 
@@ -201,10 +200,7 @@ function create() {
         <h3 class="shrink-0 text-[15px] font-semibold">{{ t.create.pages[page] }}</h3>
 
         <template v-if="page === 'custom' || page === 'ai'">
-          <div class="flex min-h-[250px] flex-[3] flex-col"><McVersionList v-model="mcVersion" clear-hidden-selection /></div>
-          <div class="flex min-h-[240px] flex-[2] flex-col border-t border-line pt-3">
-            <LoaderPicker v-model:loader="loader" v-model:loader-version="loaderVersion" v-model:client="client" :mc-version="mcVersion" :loaders-only="page === 'ai'" />
-          </div>
+          <InstanceVersionSelection v-model:mc-version="mcVersion" v-model:loader="loader" v-model:loader-version="loaderVersion" v-model:client="client" clear-hidden-selection :loaders-only="page === 'ai'" />
           <AiModpackDraft v-if="page === 'ai'" v-model="selectedMods" :minecraft-version="mcVersion" :loader="loader" :loader-version="loaderVersion" />
         </template>
 

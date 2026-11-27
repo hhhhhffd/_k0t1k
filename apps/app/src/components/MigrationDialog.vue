@@ -13,8 +13,8 @@ import { pinnedConflicts } from '../utils/migrationPreflight'
 import { clearMigrationDraft, getMigrationDraft, saveMigrationDraft } from '../utils/migrationDraft'
 import { openModWorkshop } from '../utils/modWorkshop'
 import { migrationStrings } from './migrationStrings'
-import LoaderPicker from './LoaderPicker.vue'
-import McVersionList from './McVersionList.vue'
+import InstanceIcon from './InstanceIcon.vue'
+import InstanceVersionSelection from './InstanceVersionSelection.vue'
 import ModalDialog from './ModalDialog.vue'
 import MigratorSetup from './MigratorSetup.vue'
 
@@ -135,16 +135,17 @@ function openCopy() {
 <template>
   <ModalDialog :title="text.title" large @close="!busy && emit('close')">
     <div class="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-      <p class="text-muted">{{ text.description }}</p>
       <template v-if="phase === 'target'">
-        <h3 class="font-semibold">{{ text.target }}</h3>
-        <div class="flex min-h-[20rem] flex-1 flex-col gap-3 lg:flex-row">
-          <McVersionList v-model="mc" />
-          <LoaderPicker v-model:loader="loader" v-model:loader-version="loaderVersion" :mc-version="mc" loaders-only />
+        <div class="flex items-center gap-3 border-b border-line pb-3">
+          <InstanceIcon :icon="instance.icon" :instance-id="instance.id" :size="40" />
+          <div class="min-w-0"><h3 class="truncate font-semibold">{{ instance.name }}</h3><p class="text-muted">{{ text.sourceUnchanged }}</p></div>
         </div>
+        <h3 class="font-semibold">{{ text.target }}</h3>
+        <InstanceVersionSelection v-model:mc-version="mc" v-model:loader="loader" v-model:loader-version="loaderVersion" clear-hidden-selection loaders-only />
         <p v-if="!changed" class="text-muted">{{ text.choose }}</p>
       </template>
       <template v-else-if="phase === 'review'">
+        <p class="text-muted">{{ text.description }}</p>
         <p v-if="busy" role="status">{{ preflighting ? text.preflighting : text.checking }}</p>
         <p v-else-if="!mods.length && !error" class="text-muted">{{ text.noMods }}</p>
         <ul class="flex flex-col gap-2">
