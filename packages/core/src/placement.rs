@@ -149,6 +149,97 @@ pub fn owned_entries(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+const OWNED_MARKER: &str = ".k0t1k-owned";
+const MARKER_CONTENT: &[u8] = b"_k0t1k launcher data directory v1\n";
+
+/// Creates a private launcher subdirectory and marks it only when we created it ourselves. Never
+/// claim an existing directory: it may belong to another application or to the user.
+pub fn create_owned_directory(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let created = {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(dir)
+    };
+    #[cfg(not(unix))]
+    let created = std::fs::create_dir(dir);
+    match created {
+        Ok(()) => {
+            let marker = dir.join(OWNED_MARKER);
+            std::fs::write(marker, MARKER_CONTENT)?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let metadata = std::fs::symlink_metadata(dir)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid launcher data directory"));
+    }
+    Ok(())
+}
+
+// A pre-marker archive is recognizable only if every entry is a valid launcher crash record.
+// Any unrelated content makes the whole directory ambiguous, so it is left untouched.
+fn legacy_crash_archive(dir: &Path) -> bool {
+    use std::io::Read;
+    fn record(path: &Path, id: &str) -> Option<()> {
+        let meta = std::fs::symlink_metadata(path).ok()?;
+        if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > 80 * 1024 * 1024 { return None; }
+        let mut bytes = Vec::new();
+        std::fs::File::open(path).ok()?.take(256 * 1024 + 32).read_to_end(&mut bytes).ok()?;
+        let magic = b"K0T1K-CRASH-1 ";
+        let header: serde_json::Value = if bytes.starts_with(magic) {
+            let size = u32::from_be_bytes(bytes.get(magic.len()..magic.len() + 4)?.try_into().ok()?) as usize;
+            if size > 256 * 1024 { return None; }
+            serde_json::from_slice(bytes.get(magic.len() + 4..magic.len() + 4 + size)?).ok()?
+        } else {
+            let end = bytes.windows(7).position(|part| part == b",\"log\":")?;
+            let mut header = bytes[..end].to_vec();
+            header.push(b'}');
+            serde_json::from_slice(&header).ok()?
+        };
+        if header.get("id")?.as_str()? != id || header.get("instanceId")?.as_str()?.is_empty() { return None; }
+        Some(())
+    }
+    fn check(dir: &Path) -> Option<bool> {
+        let mut seen = false;
+        for item in std::fs::read_dir(dir).ok()? {
+            let item = item.ok()?;
+            let name = item.file_name().into_string().ok()?;
+            let ty = item.file_type().ok()?;
+            let id = name.strip_suffix(".json").unwrap_or(&name);
+            if !id.starts_with("crash-") || id.len() > 80 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_') { return None; }
+            if ty.is_file() && name.ends_with(".json") {
+                record(&item.path(), id)?;
+            } else if ty.is_dir() && name == id {
+                let mut entries = std::fs::read_dir(item.path()).ok()?;
+                let only = entries.next()?.ok()?;
+                if only.file_name() != "record.json" || entries.next().is_some() { return None; }
+                record(&only.path(), id)?;
+            } else { return None; }
+            seen = true;
+        }
+        Some(seen)
+    }
+    check(dir).unwrap_or(false)
+}
+
+/// Optional launcher data is considered only inside the actual data root, never merely beside an exe.
+pub fn owned_data_entries(data_root: &Path) -> Vec<PathBuf> {
+    ["plugins", "crash-archive"].iter().map(|name| data_root.join(name)).filter(|dir| {
+        let Ok(metadata) = std::fs::symlink_metadata(dir) else { return false };
+        if !metadata.is_dir() || metadata.file_type().is_symlink() { return false; }
+        let marker = dir.join(OWNED_MARKER);
+        let marked = std::fs::symlink_metadata(&marker).is_ok_and(|metadata| {
+            metadata.is_file() && !metadata.file_type().is_symlink() && metadata.len() == MARKER_CONTENT.len() as u64 && std::fs::read(&marker).is_ok_and(|bytes| bytes == MARKER_CONTENT)
+        });
+        marked || match dir.file_name().and_then(|name| name.to_str()) {
+            Some("plugins") => crate::plugins::is_legacy_owned_directory(data_root),
+            Some("crash-archive") => legacy_crash_archive(dir),
+            _ => false,
+        }
+    }).collect()
+}
+
 /// Everything an uninstall removes. Built by [`RemovalPlan::new`], which refuses folders that must
 /// never be deleted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +274,7 @@ impl RemovalPlan {
             .iter()
             .flat_map(|folder| owned_entries(folder))
             .collect();
+        entries.extend(owned_data_entries(data_root));
         entries.push(exe.to_path_buf());
         let shortcuts = shortcuts
             .iter()
@@ -473,6 +565,60 @@ mod tests {
             shortcuts: vec![],
         };
         assert!(percent.cmd_script().is_err());
+    }
+
+    #[test]
+    fn optional_data_requires_ownership_and_the_actual_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let exe_dir = tmp.path().join("exe");
+        std::fs::create_dir(&data).unwrap();
+        std::fs::create_dir(&exe_dir).unwrap();
+        let plugins = data.join("plugins");
+        create_owned_directory(&plugins).unwrap();
+        let archive = data.join("crash-archive");
+        create_owned_directory(&archive).unwrap();
+        let foreign = exe_dir.join("plugins");
+        create_owned_directory(&foreign).unwrap();
+        let exe = exe_dir.join("launcher.exe");
+        std::fs::write(&exe, b"").unwrap();
+        let known = KnownFolders { desktop: None, downloads: None, documents: None, profile: None, temp: PathBuf::from("/elsewhere/tmp") };
+        let plan = RemovalPlan::new(&data, &exe, &[], &known).unwrap();
+        assert!(plan.entries.contains(&plugins));
+        assert!(plan.entries.contains(&archive));
+        assert!(!plan.entries.contains(&foreign));
+        assert!(!owned_entries(&data).contains(&plugins));
+    }
+
+    #[test]
+    fn unmarked_folders_and_unrelated_legacy_contents_are_not_claimed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins = tmp.path().join("plugins");
+        std::fs::create_dir(&plugins).unwrap();
+        std::fs::write(plugins.join("mine.txt"), b"mine").unwrap();
+        create_owned_directory(&plugins).unwrap();
+        assert!(!plugins.join(OWNED_MARKER).exists());
+        let archive = tmp.path().join("crash-archive");
+        let item = archive.join("crash-123");
+        std::fs::create_dir_all(&item).unwrap();
+        let header = br#"{"id":"crash-123","instanceId":"instance"}"#;
+        let mut record = b"K0T1K-CRASH-1 ".to_vec();
+        record.extend_from_slice(&(header.len() as u32).to_be_bytes());
+        record.extend_from_slice(header);
+        std::fs::write(item.join("record.json"), record).unwrap();
+        assert_eq!(owned_data_entries(tmp.path()), vec![archive.clone()]);
+        std::fs::write(archive.join("my-notes.txt"), b"mine").unwrap();
+        assert!(owned_data_entries(tmp.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn optional_symlink_is_not_owned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let elsewhere = tmp.path().join("elsewhere");
+        create_owned_directory(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, tmp.path().join("plugins")).unwrap();
+        assert!(owned_data_entries(tmp.path()).is_empty());
     }
 
     #[test]

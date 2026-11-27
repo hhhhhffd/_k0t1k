@@ -181,6 +181,60 @@ fn load_installed_with(public_key: &str, paths: &Paths, plugin: &KnownPlugin, ve
     Ok(installed)
 }
 
+/// Recognize old unmarked plugin folders only when every installed release is signed, every file
+/// is accounted for, and there is no other content that could belong to the user.
+pub(crate) fn is_legacy_owned_directory(root: &Path) -> bool {
+    is_legacy_owned_with(root, PUBLIC_KEY)
+}
+
+fn is_legacy_owned_with(root: &Path, public_key: &str) -> bool {
+    fn check(root: &Path, public_key: &str) -> Option<bool> {
+        let paths = Paths::new(root);
+        let dir = paths.plugins_dir();
+        let mut signed = false;
+        for item in std::fs::read_dir(&dir).ok()? {
+            let item = item.ok()?;
+            let name = item.file_name().into_string().ok()?;
+            let ty = item.file_type().ok()?;
+            if name == "state.json" && ty.is_file() {
+                let metadata = item.metadata().ok()?;
+                if metadata.len() > 1024 * 1024 { return None; }
+                let states: PluginStates = serde_json::from_slice(&std::fs::read(item.path()).ok()?).ok()?;
+                if states.keys().any(|id| !["ratscan", "packconv", "overlay", "modpacks-migrator"].contains(&id.as_str())) { return None; }
+                continue;
+            }
+            if !ty.is_dir() { return None; }
+            let plugin = match name.as_str() {
+                "ratscan" => KnownPlugin { id: "ratscan", repo: "hhhhhffd/ratka_checker" },
+                "packconv" => KnownPlugin { id: "packconv", repo: "hhhhhffd/conventor-mc-rp" },
+                "overlay" => KnownPlugin { id: "overlay", repo: "hhhhhffd/_k0t1k-overlay" },
+                "modpacks-migrator" => KnownPlugin { id: "modpacks-migrator", repo: "hhhhhffd/modpacks-migrator" },
+                _ => return None,
+            };
+            for version in std::fs::read_dir(item.path()).ok()? {
+                let version = version.ok()?;
+                let vname = version.file_name().into_string().ok()?;
+                let kind = version.file_type().ok()?;
+                if vname == "active" && kind.is_file() { continue; }
+                if !kind.is_dir() { return None; }
+                for file in std::fs::read_dir(version.path()).ok()? {
+                    let file = file.ok()?;
+                    if !file.file_type().ok()?.is_file() || file.metadata().ok()?.len() > MAX_FILE_BYTES as u64 { return None; }
+                }
+                let installed = load_installed_with(public_key, &paths, &plugin, &vname, env!("CARGO_PKG_VERSION")).ok()?;
+                for file in std::fs::read_dir(version.path()).ok()? {
+                    let file = file.ok()?;
+                    let name = file.file_name().into_string().ok()?;
+                    if !file.file_type().ok()?.is_file() || (name != MANIFEST_ASSET && name != SIGNATURE_ASSET && !installed.manifest.files.contains_key(&name)) { return None; }
+                }
+                signed = true;
+            }
+        }
+        Some(signed)
+    }
+    check(root, public_key).unwrap_or(false)
+}
+
 fn active_version(paths: &Paths, plugin: &KnownPlugin) -> Result<Option<String>> {
     let pointer = plugin_dir(paths, plugin).join("active");
     match std::fs::read_to_string(&pointer) {
@@ -234,6 +288,9 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<()> {
 /// Writes a verified release into `<id>/<version>`, switches `active` to it and deletes older versions
 /// except the one that was active before.
 fn install(paths: &Paths, plugin: &KnownPlugin, manifest: &Manifest, manifest_bytes: &[u8], signature: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
+    std::fs::create_dir_all(paths.root()).at(paths.root())?;
+    let plugins_dir = paths.plugins_dir();
+    crate::placement::create_owned_directory(&plugins_dir).at(&plugins_dir)?;
     let root = plugin_dir(paths, plugin);
     let staging = root.join(format!(".staging-{}", manifest.version));
     let target = root.join(&manifest.version);
@@ -323,7 +380,8 @@ pub fn load_states(paths: &Paths) -> PluginStates {
 
 pub fn save_states(paths: &Paths, states: &PluginStates) -> Result<()> {
     let dir = paths.plugins_dir();
-    std::fs::create_dir_all(&dir).at(&dir)?;
+    std::fs::create_dir_all(paths.root()).at(paths.root())?;
+    crate::placement::create_owned_directory(&dir).at(&dir)?;
     let (file, pending) = (state_file(paths), dir.join("state.json.tmp"));
     std::fs::write(&pending, serde_json::to_vec_pretty(states)?).at(&pending)?;
     std::fs::rename(&pending, &file).at(&file)
@@ -492,6 +550,18 @@ mod tests {
         let manifest = verify(MANIFEST, SIG, "0.1.0", "v0.2.0", "0.1.0").unwrap();
         let files = vec![("ratscan_wasm.js".to_owned(), b"hello".to_vec()), ("ratscan_wasm_bg.wasm".to_owned(), b"test".to_vec())];
         install(paths, &PLUGIN, &manifest, MANIFEST.as_bytes(), SIG, &files).unwrap();
+    }
+
+    #[test]
+    fn legacy_plugin_ownership_requires_verified_release_and_no_foreign_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        installed_fixture(&paths, "0.2.0");
+        std::fs::remove_file(paths.plugins_dir().join(".k0t1k-owned")).unwrap();
+        assert!(is_legacy_owned_with(dir.path(), KEY));
+        assert!(!is_legacy_owned_with(dir.path(), PUBLIC_KEY));
+        std::fs::write(paths.plugins_dir().join("ratscan/0.2.0/user.txt"), b"mine").unwrap();
+        assert!(!is_legacy_owned_with(dir.path(), KEY));
     }
 
     #[test]

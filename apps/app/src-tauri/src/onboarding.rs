@@ -42,6 +42,7 @@ const DELETE_PAUSE: Duration = Duration::from_millis(300);
 
 pub(crate) const WAIT_FOR: &str = "--wait-for";
 const FINISH_RELOCATION: &str = "--finish-relocation";
+const RELOCATION_DATA_ROOT: &str = "--relocation-data-root";
 pub(crate) const PORTABLE_HERE: &str = "--portable-here";
 const DESKTOP_SHORTCUT: &str = "--desktop-shortcut";
 
@@ -53,6 +54,8 @@ pub struct StartupArgs {
     pub portable_here: bool,
     /// The executable this one replaces.
     pub finish_relocation: Option<PathBuf>,
+    /// Data root reported by the predecessor; not inferred from the old executable's folder.
+    pub relocation_data_root: Option<PathBuf>,
     #[cfg(target_os = "macos")]
     pub finish_macos_update: Option<PathBuf>,
     pub desktop_shortcut: bool,
@@ -71,6 +74,10 @@ impl StartupArgs {
                 Some(FINISH_RELOCATION) => {
                     let old_exe = args.next().ok_or_else(|| format!("{FINISH_RELOCATION} needs a path"))?;
                     parsed.finish_relocation = Some(PathBuf::from(old_exe));
+                }
+                Some(RELOCATION_DATA_ROOT) => {
+                    let root = args.next().ok_or_else(|| format!("{RELOCATION_DATA_ROOT} needs a path"))?;
+                    parsed.relocation_data_root = Some(PathBuf::from(root));
                 }
                 #[cfg(target_os = "macos")]
                 Some(crate::update::macos::FINISH_UPDATE) => {
@@ -164,6 +171,11 @@ fn finish_relocation(old_exe: &Path, args: &StartupArgs, report: &mut Relocation
     {
         move_owned_entries(old_dir, new_dir, report);
     }
+    if let Some(data_root) = &args.relocation_data_root
+        && !placement::same_dir(data_root, new_dir)
+    {
+        move_entries(placement::owned_data_entries(data_root), new_dir, report);
+    }
     delete_with_retries(old_exe, report);
     let (created, problems) = create_shortcuts_for(&new_exe, args.desktop_shortcut);
     report.created_shortcuts = created;
@@ -172,7 +184,11 @@ fn finish_relocation(old_exe: &Path, args: &StartupArgs, report: &mut Relocation
 
 /// Data that was next to the old exe (normally none, as the launcher ran on a temporary root).
 fn move_owned_entries(old_dir: &Path, new_dir: &Path, report: &mut RelocationReport) {
-    for source in placement::owned_entries(old_dir) {
+    move_entries(placement::owned_entries(old_dir), new_dir, report);
+}
+
+fn move_entries(entries: Vec<PathBuf>, new_dir: &Path, report: &mut RelocationReport) {
+    for source in entries {
         let Some(name) = source.file_name() else { continue };
         let destination = new_dir.join(name);
         if destination.symlink_metadata().is_ok() {
@@ -467,7 +483,7 @@ pub async fn relocate(app: AppHandle, state: State<'_, AppState>, target: String
     let source = exe.clone();
     let installed = tokio::task::spawn_blocking(move || install_exe(&source, Path::new(&target))).await??;
 
-    let mut args = vec![OsString::from(WAIT_FOR), std::process::id().to_string().into(), FINISH_RELOCATION.into(), exe.into()];
+    let mut args = vec![OsString::from(WAIT_FOR), std::process::id().to_string().into(), FINISH_RELOCATION.into(), exe.into(), RELOCATION_DATA_ROOT.into(), state.paths.root().as_os_str().to_owned()];
     if desktop_shortcut {
         args.push(DESKTOP_SHORTCUT.into());
     }
@@ -586,6 +602,9 @@ mod tests {
         assert_eq!(parse(&[]).unwrap(), StartupArgs::default());
         assert!(parse(&["--wait-for", "soon"]).is_err());
         assert!(parse(&["--finish-relocation"]).is_err());
+        assert!(parse(&["--relocation-data-root"]).is_err());
+        let args = parse(&["--relocation-data-root", "/data"]).unwrap();
+        assert_eq!(args.relocation_data_root, Some(PathBuf::from("/data")));
     }
 
     #[cfg(target_os = "macos")]
@@ -616,6 +635,25 @@ mod tests {
         assert!(new.join("instances").join("a").join("options.txt").exists());
         assert_eq!(std::fs::read(new.join("settings.json")).unwrap(), b"{\"new\":1}");
         assert!(old.join("settings.json").exists() && old.join("holiday.jpg").exists());
+    }
+
+    #[test]
+    fn moves_only_marked_data_from_the_confirmed_root() {
+        let root = tempfile::tempdir().unwrap();
+        let (data, exe_dir, dest) = (root.path().join("data"), root.path().join("exe"), root.path().join("dest"));
+        std::fs::create_dir(&data).unwrap();
+        std::fs::create_dir(&exe_dir).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        placement::create_owned_directory(&data.join("plugins")).unwrap();
+        placement::create_owned_directory(&data.join("crash-archive")).unwrap();
+        std::fs::create_dir(exe_dir.join("plugins")).unwrap();
+        let mut report = RelocationReport::default();
+        move_owned_entries(&exe_dir, &dest, &mut report);
+        move_entries(placement::owned_data_entries(&data), &dest, &mut report);
+        assert!(dest.join("plugins").exists());
+        assert!(dest.join("crash-archive").exists());
+        assert!(exe_dir.join("plugins").exists());
+        assert!(report.problems.is_empty());
     }
 
     #[test]

@@ -49,18 +49,8 @@ pub struct ArchivedCrash {
 
 fn directory(root: &Path) -> io::Result<PathBuf> {
     let dir = root.join("crash-archive");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700).create(&dir)?;
-    }
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(&dir)?;
-    let metadata = std::fs::symlink_metadata(&dir)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "invalid crash archive directory"));
-    }
+    std::fs::create_dir_all(root)?;
+    k0t1k_core::placement::create_owned_directory(&dir)?;
     Ok(dir)
 }
 
