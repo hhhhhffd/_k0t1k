@@ -90,7 +90,12 @@ function start() {
       ? { kind: 'installed', instanceId: sourceInstance.value, fileName: sourceFile.value }
       : { kind: 'pickJar', ...(external.value ? { expectedName: sourceFile.value, grantedPath: workshopRequest.value?.path } : {}) }
     const result = await desk.start(project.value?.revision ?? null, target.value, input)
-    if (result) { project.value = result; editingTarget.value = false; message.value = ''; diagnostics.value = false; workshopRequest.value = null }
+    if (result) {
+      project.value = result; editingTarget.value = false; diagnostics.value = false; workshopRequest.value = null
+      message.value = !result.imported ? '' : language.value === 'ru'
+        ? `Перенеси ${result.name} на Fabric для Minecraft ${result.minecraft}. Сохрани поведение мода и объясни изменения.`
+        : `Port ${result.name} to Fabric for Minecraft ${result.minecraft}. Preserve the mod's behavior and explain the changes.`
+    }
   })
 }
 function sources() {
