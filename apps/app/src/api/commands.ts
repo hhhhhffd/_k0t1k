@@ -308,6 +308,8 @@ export const renameInstance = (instanceId: string, name: string) =>
 export const deleteInstance = (instanceId: string) => call<void>('delete_instance', { instanceId })
 export const copyInstance = (instanceId: string, name: string) =>
   call<Instance>('copy_instance', { instanceId, name })
+export const createMigrationCopy = (instanceId: string, name: string, minecraftVersion: string, loader: NonNullable<CreateInstanceRequest['loader']>) =>
+  call<Instance>('create_migration_copy', { instanceId, name, minecraftVersion, loader })
 export const setInstanceGroup = (instanceId: string, group: string | null) =>
   call<Instance>('set_instance_group', { instanceId, group })
 export const updateInstanceSettings = (instanceId: string, settings: InstanceSettingsUpdate) =>

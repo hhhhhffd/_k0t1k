@@ -1,49 +1,63 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
-import type { SessionId } from '../api/types'
+import { Cable, FileClock, Hammer } from '@lucide/vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AiSettings from '../components/AiSettings.vue'
 import CrashDialog from '../components/CrashDialog.vue'
 import ModalDialog from '../components/ModalDialog.vue'
-import { t } from '../i18n'
-import { useInstancesStore } from '../stores/instances'
+import ModWorkshop from '../components/ModWorkshop.vue'
+import JavaWorkshop from '../components/JavaWorkshop.vue'
+import { isTauri } from '../api/commands'
+import { language, t } from '../i18n'
 
 const route = useRoute()
 const router = useRouter()
-const instances = useInstancesStore()
-const section = ref(route.hash === '#crash' ? 'crash' : 'settings')
-const returning = ref<SessionId | null>(null)
+const section = computed(() => route.hash === '#crash' ? 'crash' : route.hash === '#workshop' ? 'workshop' : 'settings')
+const visitedWorkshop = ref(false)
+watch(section, active => { if (active === 'workshop') visitedWorkshop.value = true }, { immediate: true })
+const pending = computed(() => typeof route.query.resume === 'string' ? route.query.resume : null)
 const crashView = ref<InstanceType<typeof CrashDialog> | null>(null)
 const ready = ref(false)
-watch(() => route.hash, hash => { section.value = hash === '#crash' ? 'crash' : 'settings' })
-function show(sectionName: 'crash' | 'settings') {
-  section.value = sectionName
-  void router.replace({ name: 'ai', hash: sectionName === 'crash' ? '#crash' : '' })
-}
-function configure(id: SessionId) { returning.value = id; show('settings') }
-function configured() { if (returning.value && instances.crashes.some(crash => crash.sessionId === returning.value)) ready.value = true }
-async function returnToCrash() {
-  const id = returning.value
+const workshopTitle = computed(() => language.value === 'ru' ? 'Мастерская модов' : 'Mod workshop')
+const tabs = computed(() => [
+  { key: 'crash', hash: '#crash', icon: FileClock, title: language.value === 'ru' ? 'Архив вылетов' : 'Crash archive' },
+  { key: 'workshop', hash: '#workshop', icon: Hammer, title: workshopTitle.value },
+  { key: 'settings', hash: '', icon: Cable, title: t.aiSetup.connection },
+])
+function configure(id: string) { void router.push({ name: 'ai', query: { resume: id } }) }
+async function resume() {
+  const id = pending.value
   ready.value = false
-  returning.value = null
-  show('crash')
+  await router.replace({ name: 'ai', hash: id === 'workshop' ? '#workshop' : '#crash' })
   await nextTick()
-  if (id) await crashView.value?.resume(id)
+  if (id && id !== 'workshop') await crashView.value?.resume(id)
+}
+function dismissReturn() {
+  ready.value = false
+  void router.replace({ name: 'ai' })
 }
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 p-5">
-    <h1 class="text-xl font-bold">{{ t.settings.sections.ai }}</h1>
-    <nav class="flex flex-wrap gap-2" :aria-label="t.settings.sections.ai">
-      <button class="btn" :class="section === 'settings' && 'btn-primary'" :aria-current="section === 'settings' ? 'page' : undefined" @click="show('settings')">{{ t.aiSetup.connection }}</button>
-      <button class="btn" :class="section === 'crash' && 'btn-primary'" :aria-current="section === 'crash' ? 'page' : undefined" @click="show('crash')">{{ t.aiPage.diagnostics }}</button>
-    </nav>
-    <AiSettings v-show="section === 'settings'" @configured="configured" />
-    <CrashDialog ref="crashView" v-show="section === 'crash'" @configure="configure" />
-    <ModalDialog v-if="ready" :title="t.ai.reopen" size="sm" @close="ready = false">
-      <p>{{ t.aiPage.ready }}</p>
-      <template #footer><button class="btn btn-primary" @click="returnToCrash">{{ t.ai.reopen }}</button></template>
+  <div class="mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 sm:p-6">
+    <header class="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+      <h1 class="text-xl font-bold">{{ t.settings.sections.ai }}</h1>
+      <nav class="flex flex-wrap gap-1" :aria-label="t.settings.sections.ai">
+        <RouterLink v-for="tab in tabs" :key="tab.key" :to="{ name: 'ai', hash: tab.hash }" class="btn" :class="section === tab.key ? 'bg-raised text-accent' : 'btn-ghost'" :aria-current="section === tab.key ? 'page' : undefined">
+          <component :is="tab.icon" :size="16" />{{ tab.title }}
+        </RouterLink>
+      </nav>
+    </header>
+    <AiSettings v-if="section === 'settings'" @configured="ready = !!pending" />
+    <CrashDialog v-if="section === 'crash'" ref="crashView" @configure="configure" />
+    <div v-if="visitedWorkshop" v-show="section === 'workshop'" class="flex flex-col gap-4">
+      <h2 class="text-lg font-semibold">{{ workshopTitle }}</h2>
+      <JavaWorkshop :active="section === 'workshop'" @configure="configure('workshop')" />
+      <ModWorkshop v-if="isTauri" />
+    </div>
+    <ModalDialog v-if="ready" :title="pending === 'workshop' ? workshopTitle : t.ai.reopen" size="sm" @close="dismissReturn">
+      <p>{{ pending === 'workshop' ? t.ai.saved : t.aiPage.ready }}</p>
+      <template #footer><button class="btn btn-primary" @click="resume">{{ pending === 'workshop' ? workshopTitle : t.ai.reopen }}</button></template>
     </ModalDialog>
   </div>
 </template>

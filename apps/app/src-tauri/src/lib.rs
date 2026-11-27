@@ -17,11 +17,13 @@ mod ftb;
 mod game;
 mod instances;
 mod java;
+mod java_workbench;
 mod launch;
 #[cfg(windows)]
 mod launcher_recovery;
 mod logging;
 mod media;
+mod migrator_runtime;
 #[cfg(windows)]
 mod media_windows;
 #[cfg(windows)]
@@ -64,12 +66,16 @@ pub fn run() {
     tauri::Builder::default()
         .manage(onboarding::PendingReport::new(report))
         .manage(std::sync::Mutex::new(workshop::Workshop::default()))
+        .manage(std::sync::Mutex::new(java_workbench::Desk::default()))
         // Registered first, as the plugin requires. A second launch shows the running launcher; it
         // keeps its state in a named mutex and a hidden window (Windows) or the session bus (Linux).
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| window::open(app)))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .on_window_event(|window, event| {
+            if window.label() == window::MAIN && let WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                migrator_runtime::grant_dropped_jars(paths);
+            }
             if window.label() == window::MAIN
                 && let WindowEvent::CloseRequested { api, .. } = event
             {
@@ -107,6 +113,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            migrator_runtime::migrator_pick_jar,
+            migrator_runtime::migrator_catalog_request,
             ai_openai::ai_openai_login,
             ai_openai::cancel_ai_openai_login,
             ai_openai::disconnect_ai_openai,
@@ -132,11 +140,22 @@ pub fn run() {
             workshop::workshop_build,
             workshop::workshop_export,
             workshop::workshop_clear,
+            java_workbench::java_workshop_status,
+            java_workbench::java_workshop_start,
+            java_workbench::java_workshop_sources,
+            java_workbench::java_workshop_ask,
+            java_workbench::java_workshop_review,
+            java_workbench::java_workshop_recover,
+            java_workbench::java_workshop_install,
+            java_workbench::java_workshop_build,
+            java_workbench::java_workshop_export,
+            java_workbench::java_workshop_clear,
             instances::list_instances,
             instances::create_instance,
             instances::rename_instance,
             instances::delete_instance,
             instances::copy_instance,
+            instances::create_migration_copy,
             instances::set_instance_group,
             instances::update_instance_settings,
             instances::change_instance_versions,

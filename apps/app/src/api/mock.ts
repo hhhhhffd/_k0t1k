@@ -725,6 +725,13 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       instances.push(copy)
       return clone(copy)
     }
+    case 'create_migration_copy': {
+      const src = findInstance(a.instanceId)
+      if ([...sessions.values()].some(s => s.instanceId === src.id && s.state !== 'stopped')) throw new Error('the instance is running; stop it before migration')
+      const copy: Instance = { ...clone(src), id: nextId('inst'), name: a.name as string, created: new Date().toISOString(), lastPlayed: null, playtime: { totalSecs: 0, lastSecs: 0 }, sharedFolders: [], managedPack: null, components: components(a.minecraftVersion as string, a.loader as CreateInstanceRequest['loader']) }
+      instances.push(copy)
+      return clone(copy)
+    }
     case 'set_instance_group': { const i = findInstance(a.instanceId); i.group = (a.group as string | null) || null; return clone(i) }
     case 'update_instance_settings': {
       const i = findInstance(a.instanceId)
