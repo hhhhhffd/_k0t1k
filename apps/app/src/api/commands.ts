@@ -284,7 +284,7 @@ function loadBackend(): Promise<Backend> {
   return backendPromise
 }
 
-async function call<T>(cmd: string, args?: Args): Promise<T> {
+export async function call<T>(cmd: string, args?: Args): Promise<T> {
   const backend = await loadBackend()
   return (await backend.invoke(cmd, args)) as T
 }

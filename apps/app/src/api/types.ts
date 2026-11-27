@@ -756,6 +756,8 @@ export interface CrashInfo {
   exitCode: number | null
   /** Path of a crash report or JVM crash log written during the session. */
   crashReport: string | null
+  /** Persistent archive entry, if saving succeeded. */
+  archiveId?: string
 }
 
 /** `game-crashed` event payload. */

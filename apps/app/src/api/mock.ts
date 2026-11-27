@@ -472,6 +472,11 @@ let dataDir = '%APPDATA%\\_k0t1k'
 const KEPT_FINISHED_SESSIONS = 3
 const sessions = new Map<SessionId, RunSession>()
 const sessionLogs = new Map<SessionId, GameLogLine[]>()
+const MOCK_CRASH_ARCHIVE = 'k0t1k.mock.crashArchive'
+function mockCrashArchive(): import('./crashArchive').ArchivedCrash[] {
+  try { return JSON.parse(localStorage.getItem(MOCK_CRASH_ARCHIVE) ?? '[]') }
+  catch (error) { console.warn('Cannot read mock crash archive', error); return [] }
+}
 const killFlags = new Set<SessionId>()
 /** Sessions that ended in a crash and were not dismissed yet; the mock crashes when the joined server starts with `crash`. */
 const crashed = new Map<SessionId, CrashInfo>()
@@ -555,7 +560,15 @@ function launch(instanceId: string, server?: string): SessionId {
     if (joined.startsWith('crash')) {
       await sleep(800)
       log(sessionId, 'stderr', '# A fatal error has been detected by the Java Runtime Environment')
-      const info: CrashInfo = { exitCode: 1, crashReport: 'C:\\mock\\crash-reports\\crash-2026-01-01_12.00.00-client.txt' }
+      const archiveId = crypto.randomUUID()
+      const info: CrashInfo = { exitCode: 1, crashReport: 'C:\\mock\\crash-reports\\crash-2026-01-01_12.00.00-client.txt', archiveId }
+      const saved: import('./crashArchive').ArchivedCrash = {
+        id: archiveId, instanceId, instanceName: inst.name, sessionId, startedAt: sessions.get(sessionId)!.startedAt,
+        exitCode: 1, hasCrashReport: true, logTruncated: false, reportTruncated: false,
+        log: (sessionLogs.get(sessionId) ?? []).map(line => line.line).join('\n'),
+        crashReport: 'Mock crash report: a fatal error has been detected.',
+      }
+      localStorage.setItem(MOCK_CRASH_ARCHIVE, JSON.stringify([...mockCrashArchive(), saved]))
       crashed.set(sessionId, info)
       finish(sessionId, 1)
       emit('game-crashed', { sessionId, instanceId, ...info } satisfies GameCrashed)
@@ -667,6 +680,21 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
     case 'ai_test_connection':
       if (!aiSettings.configured) throw new Error('AI is not configured')
       return undefined
+    case 'list_crash_archive': return mockCrashArchive().map(({ log: _log, crashReport: _report, ...entry }) => entry)
+    case 'get_crash_archive': {
+      const item = mockCrashArchive().find(entry => entry.id === a.id)
+      if (!item) throw new Error('Crash not found')
+      return clone(item)
+    }
+    case 'prepare_archived_crash': {
+      if (!aiSettings.configured) throw new Error('AI is not configured')
+      const item = mockCrashArchive().find(entry => entry.id === a.id)
+      if (!item) throw new Error('Crash not found')
+      return { destination: aiDestination(), provider: aiSettings.provider, model: aiSettings.model, local: aiSettings.provider === 'ollama' && aiDestination() === aiSettings.endpoint, text: `Mock crash log for ${item.instanceName}` } satisfies AiCrashPreview
+    }
+    case 'analyze_archived_crash':
+      if (!mockCrashArchive().some(entry => entry.id === a.id)) throw new Error('Crash not found')
+      return a.language === 'ru' ? 'Пример анализа: проверьте журнал и установленные моды.' : 'Example diagnosis: check the log and installed mods.'
     case 'prepare_ai_crash':
       if (!aiSettings.configured) throw new Error('AI is not configured')
       return { destination: aiDestination(), provider: aiSettings.provider, model: aiSettings.model, local: aiSettings.provider === 'ollama' && aiDestination() === aiSettings.endpoint, text: `Mock crash log for session ${String(a.sessionId)}` } satisfies AiCrashPreview
