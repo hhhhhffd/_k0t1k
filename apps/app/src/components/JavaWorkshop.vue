@@ -45,7 +45,8 @@ const blockedLoader = computed(() => workshopRequest.value?.loader && workshopRe
 const targets = computed(() => [...new Set([target.value, ...versions.value.filter(v => v.type === 'release').map(v => v.version)].filter(Boolean))].map(value => ({ value, label: value })))
 const instanceOptions = computed(() => [{ value: '', label: strings.value.fromFile }, ...instances.instances.map(i => ({ value: i.id, label: i.name }))])
 const fileOptions = computed(() => [...new Set([sourceFile.value, ...mods.value.map(mod => mod.fileName)].filter(Boolean))].map(value => ({ value, label: value })))
-const canStart = computed(() => api.isTauri && !!target.value && !blockedLoader.value && (mode.value === 'new' ? /^[a-z][a-z0-9_-]{1,63}$/.test(modId.value.trim()) : external.value || !sourceInstance.value || !!sourceFile.value))
+const invalidId = computed(() => !!modId.value.trim() && !/^[a-z][a-z0-9_-]{1,63}$/.test(modId.value.trim()))
+const canStart = computed(() => api.isTauri && !!target.value && !blockedLoader.value && (mode.value === 'new' ? !invalidId.value : external.value || !sourceInstance.value || !!sourceFile.value))
 
 watch(() => props.active, async visible => {
   if (!visible) return
@@ -86,7 +87,8 @@ function start() {
   if (!canStart.value) return
   confirm.value = null
   void run(async () => {
-    const input: JavaInput = mode.value === 'new' ? { kind: 'new', id: modId.value.trim(), name: modName.value.trim() || modId.value.trim() } : sourceInstance.value && !external.value
+    const id = mode.value === 'new' ? modId.value.trim() || `mod_${crypto.randomUUID().slice(0, 8)}` : ''
+    const input: JavaInput = mode.value === 'new' ? { kind: 'new', id, name: modName.value.trim() || id } : sourceInstance.value && !external.value
       ? { kind: 'installed', instanceId: sourceInstance.value, fileName: sourceFile.value }
       : { kind: 'pickJar', ...(external.value ? { expectedName: sourceFile.value, grantedPath: workshopRequest.value?.path } : {}) }
     const result = await desk.start(project.value?.revision ?? null, target.value, input)
@@ -137,8 +139,8 @@ function clear() { confirm.value = null; void run(async () => { await desk.clear
       </div>
       <div class="grid items-end gap-3 sm:grid-cols-2">
         <template v-if="mode === 'new'">
-          <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ language === 'ru' ? 'ID мода' : 'Mod ID' }}</span><input v-model="modId" class="input font-mono" maxlength="64" placeholder="lantern_tools" :disabled="busy" /></label>
           <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ language === 'ru' ? 'Название мода' : 'Mod name' }}</span><input v-model="modName" class="input" maxlength="80" :placeholder="modId || 'Lantern Tools'" :disabled="busy" /></label>
+          <label class="flex min-w-0 flex-col gap-1"><span class="label">{{ language === 'ru' ? 'ID мода' : 'Mod ID' }}</span><input v-model="modId" class="input font-mono" maxlength="64" :placeholder="language === 'ru' ? 'Автоматически' : 'Automatic'" :aria-invalid="invalidId" :disabled="busy" /><span v-if="invalidId" class="text-[12px] text-warn">{{ strings.idHint }}</span></label>
         </template>
         <label v-if="mode === 'port' && !external" class="flex min-w-0 flex-col gap-1"><span class="label">{{ strings.origin }}</span><SelectMenu :model-value="sourceInstance" :options="instanceOptions" :disabled="busy" :aria-label="strings.origin" @update:model-value="changeInstance" /></label>
         <label v-if="mode === 'port' && sourceInstance && !external" class="flex min-w-0 flex-col gap-1"><span class="label">{{ strings.choose }}</span><SelectMenu v-model="sourceFile" :options="fileOptions" searchable :disabled="busy" :placeholder="strings.choose" :aria-label="strings.choose" /></label>
