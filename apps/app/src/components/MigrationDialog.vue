@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import * as api from '../api/commands'
 import type { BlockedFile, Instance, LoaderId, LocalResource } from '../api/types'
@@ -9,6 +9,7 @@ import { useInstancesStore } from '../stores/instances'
 import { useTasksStore } from '../stores/tasks'
 import { loaderOf, minecraftVersionOf } from '../utils/format'
 import { installMigratorCandidate } from '../utils/migrationInstall'
+import { pinnedConflicts } from '../utils/migrationPreflight'
 import { clearMigrationDraft, getMigrationDraft, saveMigrationDraft } from '../utils/migrationDraft'
 import { openModWorkshop } from '../utils/modWorkshop'
 import { migrationStrings } from './migrationStrings'
@@ -31,36 +32,48 @@ const loader = ref<LoaderId | null>(saved?.loader ?? originalLoader?.id ?? null)
 const loaderVersion = ref(saved?.loaderVersion ?? originalLoader?.version ?? '')
 const phase = ref<'target' | 'review' | 'done'>(saved ? (saved.phase === 'done' && !savedCopy ? 'review' : saved.phase) : 'target')
 const busy = ref(false)
+const preflighting = ref(false)
+let reviewController: AbortController | undefined
+onBeforeUnmount(() => reviewController?.abort())
 const error = ref('')
 const mods = ref<LocalResource[]>(saved?.mods ?? [])
 type Results = Awaited<ReturnType<typeof checkMigratorFiles>>
 const results = ref<Results>(saved?.results ?? [])
 const chosen = ref<string[]>(saved?.chosen ?? [])
+const skipped = ref<string[]>(saved?.skipped ?? [])
 const copy = ref<Instance | null>(savedCopy)
 const installErrors = ref<string[]>(saved?.installErrors ?? [])
 const missingDeps = ref<string[]>(saved?.missingDeps ?? [])
 const blocked = ref(saved?.blocked ?? 0)
 const changed = computed(() => mc.value !== minecraftVersionOf(props.instance) || loader.value !== originalLoader?.id || loaderVersion.value !== originalLoader?.version)
 const canCheck = computed(() => !!mc.value && !!loader.value && !!loaderVersion.value && changed.value && !busy.value)
-const canCreate = computed(() => !busy.value && results.value.length === mods.value.length && mods.value.every(mod => results.value.filter(r => r.id === mod.fileName && (r.status === 'found' || r.status === 'not_found')).length === 1))
+const canCreate = computed(() => !busy.value && results.value.length === mods.value.length && mods.value.every(mod => results.value.filter(r => r.id === mod.fileName && (r.status === 'found' || r.status === 'not_found' || (r.status === 'check_failed' && skipped.value.includes(r.id)))).length === 1))
 
 async function review() {
   if (!canCheck.value || !loader.value) return
   clearMigrationDraft(props.instance.id)
-  busy.value = true; error.value = ''; phase.value = 'review'; results.value = []; chosen.value = []
+  const controller = new AbortController()
+  reviewController = controller
+  busy.value = true; error.value = ''; phase.value = 'review'; results.value = []; chosen.value = []; skipped.value = []
   try {
-    mods.value = (await api.listLocalResources(props.instance.id, 'mod')).filter(m => m.enabled)
+    const resources = await api.listLocalResources(props.instance.id, 'mod')
+    if (controller.signal.aborted) return
+    mods.value = resources.filter(m => m.enabled)
     const target = { minecraftVersion: mc.value, loader: loader.value === 'neoForge' ? 'neoforge' as const : loader.value }
-    results.value = await checkMigratorFiles(props.instance.id, mods.value.map(m => ({ id: m.fileName, fileName: m.fileName })), target)
+    const checked = await checkMigratorFiles(props.instance.id, mods.value.map(m => ({ id: m.fileName, fileName: m.fileName })), target, controller.signal)
+    if (controller.signal.aborted) return
+    results.value = checked
     chosen.value = results.value.filter(r => r.status === 'found').map(r => r.id)
-  } catch (e) { error.value = String(e) } finally { busy.value = false }
+  } catch (e) { if (!controller.signal.aborted) error.value = String(e) } finally {
+    if (reviewController === controller) { reviewController = undefined; busy.value = false }
+  }
 }
 function back() { clearMigrationDraft(props.instance.id); phase.value = 'target'; results.value = []; error.value = '' }
 function saveDraft() {
   if (!loader.value || phase.value === 'target') return
   saveMigrationDraft(props.instance.id, {
     minecraftVersion: mc.value, loader: loader.value, loaderVersion: loaderVersion.value,
-    phase: phase.value, mods: mods.value, results: results.value, chosen: chosen.value,
+    phase: phase.value, mods: mods.value, results: results.value, chosen: chosen.value, skipped: skipped.value,
     copy: copy.value, installErrors: installErrors.value, missingDeps: missingDeps.value, blocked: blocked.value,
   })
 }
@@ -75,12 +88,26 @@ async function create() {
   busy.value = true; error.value = ''; installErrors.value = []; missingDeps.value = []; blocked.value = 0
   try {
     const target = { minecraftVersion: mc.value, loader: loader.value }
+    const selected = results.value.filter(r => r.status === 'found' && chosen.value.includes(r.id))
+    preflighting.value = true
+    const versions = await Promise.all(selected.map(async result => {
+      if (result.status !== 'found') throw new Error(text.value.preflightFailed)
+      const candidate = result.candidate
+      const platform = candidate.platform === 'curseforge' ? 'curseForge' : 'modrinth'
+      const versions = await api.getProjectVersions(platform, candidate.projectId, { gameVersion: target.minecraftVersion, loader: target.loader })
+      const version = versions.find(v => v.platform === platform && v.projectId === candidate.projectId && v.id === candidate.versionId && v.gameVersions.includes(target.minecraftVersion) && v.loaders.includes(target.loader))
+      if (!version) throw new Error(`${text.value.preflightFailed}: ${result.id}`)
+      return version
+    }))
+    const conflicts = pinnedConflicts(versions)
+    if (conflicts.length) throw new Error(`${text.value.conflict}: ${conflicts.join('; ')}`)
+    preflighting.value = false
     const name = `${props.instance.name} (${mc.value} · ${loader.value})`
     const created = await api.createMigrationCopy(props.instance.id, name, mc.value, { id: loader.value, version: loaderVersion.value })
     instances.upsert(created); copy.value = created
     const blockedFiles: BlockedFile[] = []
-    for (const result of results.value) {
-      if (result.status !== 'found' || !chosen.value.includes(result.id)) continue
+    for (const result of selected) {
+      if (result.status !== 'found') continue
       try {
         const report = await installMigratorCandidate(created.id, result.candidate, target)
         blockedFiles.push(...report.blocked)
@@ -91,7 +118,12 @@ async function create() {
     phase.value = 'done'
     saveDraft()
     tasks.showBlocked(blockedFiles, created.id)
-  } catch (e) { error.value = String(e) } finally { busy.value = false }
+  } catch (e) { error.value = String(e) } finally { preflighting.value = false; busy.value = false }
+}
+function startAgain() {
+  back()
+  copy.value = null; mods.value = []; chosen.value = []; skipped.value = []
+  installErrors.value = []; missingDeps.value = []; blocked.value = 0
 }
 function openCopy() {
   if (!copy.value) return
@@ -113,18 +145,19 @@ function openCopy() {
         <p v-if="!changed" class="text-muted">{{ text.choose }}</p>
       </template>
       <template v-else-if="phase === 'review'">
-        <p v-if="busy" role="status">{{ text.checking }}</p>
+        <p v-if="busy" role="status">{{ preflighting ? text.preflighting : text.checking }}</p>
         <p v-else-if="!mods.length && !error" class="text-muted">{{ text.noMods }}</p>
         <ul class="flex flex-col gap-2">
           <li v-for="result in results" :key="result.id" class="rounded-lg border border-line bg-raised p-3">
             <div class="flex flex-wrap items-center gap-2">
-              <label v-if="result.status === 'found'" class="flex min-w-0 items-center gap-2"><input v-model="chosen" type="checkbox" :value="result.id" /><strong class="break-all">{{ result.id }}</strong></label>
+              <label v-if="result.status === 'found'" class="flex min-w-0 items-center gap-2"><input v-model="chosen" type="checkbox" :value="result.id" :disabled="busy" @change="error = ''" /><strong class="break-all">{{ result.id }}</strong></label>
               <strong v-else class="break-all">{{ result.id }}</strong>
               <span class="text-muted">{{ text[result.status] }}</span>
             </div>
             <p v-if="result.status === 'found'" class="mt-1 break-all text-muted">{{ result.candidate.fileName }} · {{ result.candidate.platform }}</p>
             <p v-else-if="result.status === 'not_found' || result.status === 'check_failed'" class="mt-1 break-words text-muted">{{ result.reason }}</p>
-            <button v-if="result.status === 'not_found'" class="btn mt-2" @click="workshop(result.id)">{{ text.workshop }}</button>
+            <label v-if="result.status === 'check_failed'" class="mt-2 flex items-center gap-2"><input v-model="skipped" type="checkbox" :value="result.id" :disabled="busy" @change="error = ''" />{{ text.skipFailed }}</label>
+            <button v-if="result.status === 'not_found'" class="btn mt-2" :disabled="busy" @click="workshop(result.id)">{{ text.workshop }}</button>
           </li>
         </ul>
         <MigratorSetup v-if="results.some(r => r.status === 'disabled')" :disabled="busy" @busy="busy = $event" @ready="review" />
@@ -156,7 +189,7 @@ function openCopy() {
         <button v-if="error || results.some(r => r.status === 'check_failed')" class="btn" :disabled="busy" @click="review">{{ text.retry }}</button>
         <button class="btn btn-primary" :disabled="!canCreate || !!error" @click="create">{{ busy ? text.creating : text.create }}</button>
       </template>
-      <button v-else class="btn btn-primary" @click="openCopy">{{ text.open }}</button>
+      <template v-else><button class="btn" @click="startAgain">{{ text.startAgain }}</button><button class="btn btn-primary" @click="openCopy">{{ text.open }}</button></template>
     </template>
   </ModalDialog>
 </template>

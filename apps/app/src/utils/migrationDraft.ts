@@ -9,6 +9,7 @@ export interface MigrationDraft {
   mods: LocalResource[]
   results: MigratorResult[]
   chosen: string[]
+  skipped: string[]
   copy: Instance | null
   installErrors: string[]
   missingDeps: string[]

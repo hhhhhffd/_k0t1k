@@ -39,10 +39,32 @@ pub fn is_link_inside(path: &Path, root: &Path) -> bool {
 
 /// Recursively copy `src` into `dst`, following links. `skip` gets each entry's path relative to `src`.
 pub fn copy_dir(src: &Path, dst: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<()> {
-    copy_dir_inner(src, dst, Path::new(""), skip)
+    copy_dir_inner(src, dst, Path::new(""), skip, false)
 }
 
-fn copy_dir_inner(src: &Path, dst: &Path, relative: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<()> {
+/// Copy without following symlinks or Windows reparse points, including the source root.
+pub fn copy_dir_without_links(src: &Path, dst: &Path, skip: &dyn Fn(&Path) -> bool) -> Result<()> {
+    if is_reparse(&std::fs::symlink_metadata(src).at(src)?) {
+        return Err(crate::error::Error::Other(format!("instance game directory is a link: {}", src.display())));
+    }
+    copy_dir_inner(src, dst, Path::new(""), skip, true)
+}
+
+pub fn is_reparse_path(path: &Path) -> Result<bool> {
+    Ok(is_reparse(&std::fs::symlink_metadata(path).at(path)?))
+}
+
+fn is_reparse(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    { metadata.file_type().is_symlink() }
+}
+
+fn copy_dir_inner(src: &Path, dst: &Path, relative: &Path, skip: &dyn Fn(&Path) -> bool, no_links: bool) -> Result<()> {
     std::fs::create_dir_all(dst).at(dst)?;
     for entry in std::fs::read_dir(src).at(src)? {
         let entry = entry.at(src)?;
@@ -52,8 +74,10 @@ fn copy_dir_inner(src: &Path, dst: &Path, relative: &Path, skip: &dyn Fn(&Path) 
         }
         let from = entry.path();
         let to = dst.join(entry.file_name());
+        let metadata = std::fs::symlink_metadata(&from).at(&from)?;
+        if no_links && is_reparse(&metadata) { continue; }
         if std::fs::metadata(&from).at(&from)?.is_dir() {
-            copy_dir_inner(&from, &to, &entry_relative, skip)?;
+            copy_dir_inner(&from, &to, &entry_relative, skip, no_links)?;
         } else {
             std::fs::copy(&from, &to).at(&from)?;
         }

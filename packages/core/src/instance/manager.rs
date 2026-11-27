@@ -5,7 +5,7 @@ use std::sync::{Mutex, MutexGuard};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use super::fsutil::{copy_dir, is_link, is_link_inside};
+use super::fsutil::{copy_dir, copy_dir_without_links, is_link, is_link_inside, is_reparse_path};
 use super::icon::custom_file_name as custom_icon_file;
 use super::links::{SharedFolder, detach_all, disable_shared, enable_shared};
 use super::{INSTANCE_FILE, Instance, InstanceSettings, ManagedPack, Playtime};
@@ -237,7 +237,8 @@ impl InstanceManager {
 
         self.stage(|staging| {
             let game_dir = staging.join("minecraft");
-            copy_dir(&source_game_dir, &game_dir, &|relative| {
+            let copy_tree = if components.is_some() { copy_dir_without_links } else { copy_dir };
+            copy_tree(&source_game_dir, &game_dir, &|relative| {
                 // A client's mods folder links to `mods`; the copy gets its own link at launch.
                 if is_link_inside(&source_game_dir.join(relative), &source_game_dir) {
                     return true;
@@ -254,7 +255,7 @@ impl InstanceManager {
 
             if let Some(file_name) = custom_icon_file(&source.icon) {
                 let from = source.dir(&self.paths).join(file_name);
-                if from.is_file() {
+                if from.is_file() && (components.is_none() || !is_reparse_path(&from)?) {
                     let to = staging.join(file_name);
                     std::fs::copy(&from, &to).at(&to)?;
                 }
@@ -424,6 +425,8 @@ pub(super) fn dir_name_from_string(name: &str) -> String {
     let stem = cleaned.split('.').next().unwrap_or(&cleaned).to_uppercase();
     if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
         cleaned.insert(0, '_');
+        cleaned = cleaned.chars().take(MAX_DIR_NAME_CHARS).collect();
+        cleaned = cleaned.trim_end_matches(['.', ' ']).to_owned();
     }
     cleaned
 }
@@ -435,7 +438,11 @@ fn unique_dir_name(instances_dir: &Path, name: &str) -> Result<String> {
         return Ok(base);
     }
     (2..=MAX_UNIQUE_SUFFIX)
-        .map(|n| format!("{base} ({n})"))
+        .map(|n| {
+            let suffix = format!(" ({n})");
+            let prefix: String = base.chars().take(MAX_DIR_NAME_CHARS - suffix.len()).collect();
+            format!("{}{suffix}", prefix.trim_end_matches(['.', ' ']))
+        })
         .find(|candidate| !instances_dir.join(candidate).exists())
         .ok_or_else(|| Error::Other(format!("no free directory name for instance {name:?}")))
 }
@@ -631,6 +638,36 @@ mod tests {
             let full = manager.copy("Source", "Full", &CopyOptions::default()).unwrap();
             assert!(full.game_dir(manager.paths()).join("saves/w/level.dat").is_file());
             assert_eq!(full.playtime.total_secs, 60);
+        }
+
+        #[test]
+        fn long_duplicate_instance_names_remain_addressable() {
+            let (_dir, manager) = manager();
+            let name = "x".repeat(80);
+            let first = manager.create(new_instance(&name)).unwrap();
+            let second = manager.copy(&first.id, &name, &CopyOptions::default()).unwrap();
+            assert_ne!(first.id, second.id);
+            assert!(second.id.chars().count() <= 80);
+            assert_eq!(manager.get(&second.id).unwrap().id, second.id);
+            manager.delete(&second.id).unwrap();
+            assert!(manager.get(&second.id).is_err());
+            assert!(manager.get(&first.id).is_ok());
+        }
+
+        #[test]
+        fn migration_copy_skips_external_links() {
+            let (dir, manager) = manager();
+            let source = manager.create(new_instance("Source")).unwrap();
+            let external = dir.path().join("external");
+            write(external.join("private.txt"), "private");
+            let game = source.game_dir(manager.paths());
+            crate::instance::fsutil::create_dir_link(&external, &game.join("external-link")).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(external.join("private.txt"), game.join("external-file")).unwrap();
+            let copy = manager.migration_copy("Source", "Migrated", source.components.clone()).unwrap();
+            assert!(!copy.game_dir(manager.paths()).join("external-link").exists());
+            assert!(!copy.game_dir(manager.paths()).join("external-file").exists());
+            assert_eq!(std::fs::read_to_string(external.join("private.txt")).unwrap(), "private");
         }
 
         #[test]
