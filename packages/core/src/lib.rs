@@ -12,6 +12,7 @@ pub mod i18n;
 pub mod install;
 pub mod instance;
 pub mod java;
+pub mod java_workshop;
 pub mod launch;
 pub mod mclogs;
 pub mod overlay;
