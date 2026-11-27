@@ -208,19 +208,10 @@ impl GameLog {
 
     /// `stream` is `stdout`, `stderr` or `launcher` (the launcher's own messages).
     pub fn line(&self, stream: &'static str, line: &str) {
-        self.record(stream, line, true);
-    }
-
-    // The legacy report search is not session-specific, so its result must not enter the archive.
-    pub fn line_without_archive(&self, stream: &'static str, line: &str) {
-        self.record(stream, line, false);
-    }
-
-    fn record(&self, stream: &'static str, line: &str, archive: bool) {
         let entry = self.state.record_log(self.session_id, stream, line);
-        if archive && let Some(capture) = &self.capture { capture.line(&entry.line); }
+        if let Some(capture) = &self.capture { capture.line(&entry.line); }
         if self.lines.send(entry).is_err() {
-            tracing::warn!("game log is closed, dropping: {line}");
+            tracing::warn!("game log is closed for session {}", self.session_id);
         }
     }
 }
