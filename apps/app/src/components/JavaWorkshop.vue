@@ -113,6 +113,13 @@ function ask() {
     await nextTick(); logEnd.value?.scrollIntoView({ block: 'nearest' })
   })
 }
+function prepareRepair() {
+  message.value = language.value === 'ru'
+    ? 'Исправь ошибки компилятора из приложенного вывода. Сохрани назначение мода, его класс и пакет.'
+    : 'Fix the compiler errors in the attached diagnostics. Preserve the mod’s behavior, class and package.'
+  diagnostics.value = true
+  logEnd.value?.querySelector('textarea')?.focus()
+}
 function review(apply: boolean) { void run(async () => { project.value = await desk.review(project.value!.revision, apply) }) }
 function recover() { void run(async () => { const next = await desk.recover(project.value!.revision); if (next) project.value = next }) }
 function install() {
@@ -177,7 +184,7 @@ function clear() { confirm.value = null; void run(async () => { await desk.clear
           </details>
           <div class="flex flex-wrap gap-2"><button class="btn btn-primary" :disabled="busy" @click="review(true)">{{ strings.accept }}</button><button class="btn" :disabled="busy" @click="review(false)">{{ strings.discard }}</button></div>
         </div>
-        <div v-if="project.diagnostics" role="alert"><p class="font-semibold text-warn">{{ strings.diagnostics }}</p><pre class="selectable max-h-48 overflow-auto whitespace-pre-wrap rounded bg-base p-3">{{ project.diagnostics }}</pre></div>
+        <div v-if="project.diagnostics" role="alert"><p class="font-semibold text-warn">{{ strings.diagnostics }}</p><pre class="selectable max-h-48 overflow-auto whitespace-pre-wrap rounded bg-base p-3">{{ project.diagnostics }}</pre><button v-if="!project.proposal.length && !message.trim()" class="btn mt-2" :disabled="busy" @click="prepareRepair">{{ language === 'ru' ? 'Подготовить запрос на исправление' : 'Prepare a repair request' }}</button></div>
         <form v-if="!project.proposal.length" ref="logEnd" class="card flex flex-col gap-2 p-3" @submit.prevent="ask">
           <label class="flex flex-col gap-2"><span class="flex items-center gap-2 font-medium"><MessageSquare :size="15" />{{ strings.prompt }}</span><textarea v-model="message" class="input min-h-20" maxlength="4000" :placeholder="strings.example" :disabled="busy" @keydown.ctrl.enter.prevent="ask" @keydown.meta.enter.prevent="ask" /></label>
           <label v-if="project.diagnostics" class="flex items-center gap-2"><input v-model="diagnostics" type="checkbox" />{{ strings.include }}</label>
