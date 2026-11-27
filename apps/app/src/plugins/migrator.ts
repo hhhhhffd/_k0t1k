@@ -75,7 +75,7 @@ export async function checkMigratorFiles(instanceId: string, files: Input[], tar
       const candidate = entry.selected
       if ((entry.status === 'updated' || entry.status === 'unchanged') && candidate && (candidate.provider === 'modrinth' || candidate.provider === 'curseforge') && candidate.projectId && candidate.versionId && candidate.filename) {
         results.push({ id: file.id, status: 'found', candidate: { platform: candidate.provider, projectId: candidate.projectId, versionId: candidate.versionId, fileName: candidate.filename } })
-      } else if (warnings.length || !['not_found', 'no_compatible_version', 'download_unavailable'].includes(entry.status)) {
+      } else if (warnings.length || !['not_found', 'no_compatible_version'].includes(entry.status)) {
         results.push({ id: file.id, status: 'check_failed', reason: entry.reason || warnings.join('; ') || 'Migrator could not check this JAR' })
       } else results.push({ id: file.id, status: 'not_found', reason: entry.reason || 'No compatible catalog version found' })
     } catch (error) { results.push({ id: file.id, status: 'check_failed', reason: message(error) }) }
