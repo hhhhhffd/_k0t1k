@@ -69,6 +69,7 @@ export const useModCompatStore = defineStore('modCompat', () => {
   /** Resource lists reload after dependency downloads, including a partially failed install. */
   const changed = ref(0)
   const repairing = new Set<string>()
+  let migrationCheck: { answer: ModCompatPrompt['answer']; controller: AbortController } | undefined
 
   function repairInProgress(instanceId: string) {
     if (!repairing.has(instanceId)) return false
@@ -109,7 +110,11 @@ export const useModCompatStore = defineStore('modCompat', () => {
           const matches = paths.filter((path) => baseName(path) === mod.fileName)
           return matches.length === 1 ? [{ id: String(index), fileName: mod.fileName, path: matches[0]!, status: 'checking' as const }] : []
         }) : []
-      current = { instanceId, mode, paths, minecraftVersion: instance ? minecraftVersionOf(instance) : '?', mods, downloading: false, migrationBusy: false, migrationLoader, migration, handledPaths, message: null, error: null, answer: resolve }
+      const answer = (choice: Choice) => {
+        if (migrationCheck?.answer === answer) migrationCheck.controller.abort()
+        resolve(choice)
+      }
+      current = { instanceId, mode, paths, minecraftVersion: instance ? minecraftVersionOf(instance) : '?', mods, downloading: false, migrationBusy: false, migrationLoader, migration, handledPaths, message: null, error: null, answer }
       prompt.value = current
       if (migration.length) void checkMigration()
     })
@@ -120,15 +125,19 @@ export const useModCompatStore = defineStore('modCompat', () => {
 
   async function checkMigration() {
     const current = prompt.value
-    if (!current?.migrationLoader || current.migrationBusy) return
+    if (!current?.migrationLoader || current.migrationBusy || migrationCheck?.answer === current.answer) return
     const pending = current.migration.filter((option) => option.status !== 'installed' && option.status !== 'partial')
     if (!pending.length) return
+    const controller = new AbortController()
+    const check = { answer: current.answer, controller }
+    migrationCheck = check
     for (const option of pending) { option.status = 'checking'; option.reason = undefined }
     try {
       const results = await checkMigratorFiles(current.instanceId, pending.map(({ id, fileName, path }) => ({ id, fileName, path })), {
         minecraftVersion: current.minecraftVersion,
         loader: current.migrationLoader === 'neoForge' ? 'neoforge' : current.migrationLoader,
-      })
+      }, controller.signal)
+      if (controller.signal.aborted || prompt.value?.answer !== current.answer) return
       for (const option of pending) {
         const result = results.find((item) => item.id === option.id)
         if (!result) { option.status = 'check_failed'; continue }
@@ -137,7 +146,11 @@ export const useModCompatStore = defineStore('modCompat', () => {
         else if (result.status === 'not_found' || result.status === 'check_failed') option.reason = result.reason
       }
     } catch (error) {
-      for (const option of pending) { option.status = 'check_failed'; option.reason = errorMessage(error) }
+      if (!controller.signal.aborted && prompt.value?.answer === current.answer) {
+        for (const option of pending) { option.status = 'check_failed'; option.reason = errorMessage(error) }
+      }
+    } finally {
+      if (migrationCheck === check) migrationCheck = undefined
     }
   }
 

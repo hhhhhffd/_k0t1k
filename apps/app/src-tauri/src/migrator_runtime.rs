@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, ipc::Response};
+use tauri::{AppHandle, State, ipc::Response};
 use tauri_plugin_dialog::DialogExt;
 use crate::error::{AppError, CommandResult};
+use crate::state::AppState;
 
 const MAX_JAR: u64 = 128 * 1024 * 1024;
 const MAX_RESPONSE: usize = 8 * 1024 * 1024;
@@ -143,7 +144,7 @@ pub struct Request { method: String, url: String, headers: Vec<(String, String)>
 pub struct Reply { status: u16, headers: Vec<(String, String)>, body: Vec<u8> }
 
 #[tauri::command]
-pub async fn migrator_catalog_request(request: Request) -> CommandResult<Reply> {
+pub async fn migrator_catalog_request(state: State<'_, AppState>, request: Request) -> CommandResult<Reply> {
     let url = reqwest::Url::parse(&request.url).map_err(|_| AppError::new("Invalid catalog URL"))?;
     let host_owned = url.host_str().unwrap_or("").to_owned();
     let host = host_owned.as_str();
@@ -183,7 +184,11 @@ pub async fn migrator_catalog_request(request: Request) -> CommandResult<Reply> 
         }
     }
     if request.max_bytes == 0 || request.max_bytes > MAX_RESPONSE { return Err(AppError::new("Invalid catalog response limit")); }
-    let client = reqwest::Client::builder().user_agent("k0t1k-launcher/modpacks-migrator").redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(45)).build()?;
+    let proxy = k0t1k_core::settings::GlobalSettings::load(&state.paths)?.proxy;
+    let auth = if proxy.enabled { k0t1k_core::proxy_auth::load(&state.paths, &proxy)? } else { None };
+    let mut client = reqwest::Client::builder().no_proxy().user_agent("k0t1k-launcher/modpacks-migrator").redirect(reqwest::redirect::Policy::none()).timeout(std::time::Duration::from_secs(45));
+    if let Some(route) = proxy.http_proxy(auth.as_ref())? { client = client.proxy(route); }
+    let client = client.build()?;
     let mut builder = if post { client.post(url) } else { client.get(url) };
     for (name, value) in request.headers {
         if name.eq_ignore_ascii_case("content-type") && value == "application/json" { builder = builder.header(reqwest::header::CONTENT_TYPE, value); }
