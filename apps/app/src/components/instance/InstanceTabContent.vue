@@ -22,11 +22,8 @@ export const kindOfTab = (tab: InstanceTab) => (tab === 'mods' || tab === 'resou
 
 <script setup lang="ts">
 import type { Instance } from '../../api/types'
-import { useRouter } from 'vue-router'
-import { Hammer } from '@lucide/vue'
-import { openModWorkshop } from '../../utils/modWorkshop'
-import { language, t } from '../../i18n'
-import { clientOf, loaderOf, minecraftVersionOf } from '../../utils/format'
+import { t } from '../../i18n'
+import { clientOf } from '../../utils/format'
 import GameOptionsTab from './GameOptionsTab.vue'
 import InstanceSettingsTab from './InstanceSettingsTab.vue'
 import LogsTab from './LogsTab.vue'
@@ -39,11 +36,6 @@ import WorldsTab from './WorldsTab.vue'
 /** `listKey` changes when files were added from outside, so the lists reload. `fill`: the logs tab takes the height it is given instead of a fixed one. */
 const props = defineProps<{ instance: Instance; tab: InstanceTab; listKey: number; fill?: boolean }>()
 
-const router = useRouter()
-function workshop() {
-  const inst = props.instance
-  void openModWorkshop(router, { instanceId: inst.id, minecraftVersion: minecraftVersionOf(inst), loader: loaderOf(inst)?.id ?? null })
-}
 const sharedFolderOfTab = { resourcepacks: 'resourcepacks', shaders: 'shaderpacks' } as const
 /** The notice shown above a resource list whose folder is linked to the shared one. */
 function sharedNote(tab: InstanceTab) {
@@ -57,7 +49,6 @@ function sharedNote(tab: InstanceTab) {
   <p v-if="tab === 'mods' && clientOf(instance)" class="mb-3 rounded-lg border border-line bg-raised px-3 py-2 text-[12.5px] text-muted">
     {{ t.client.modsNote(clientOf(instance)!.label) }}
   </p>
-  <button v-if="tab === 'mods'" class="btn mb-3 self-start" @click="workshop"><Hammer :size="15" />{{ language === 'ru' ? 'Мастерская модов' : 'Mod workshop' }}</button>
   <ResourceList
     v-if="tab === 'mods' || tab === 'resourcepacks' || tab === 'shaders'"
     :key="`${instance.id}-${tab}-${listKey}`"
