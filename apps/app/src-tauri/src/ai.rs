@@ -659,8 +659,9 @@ fn archived_material(state: &AppState, id: &str) -> CommandResult<(Option<i32>, 
 }
 
 #[tauri::command]
-pub fn prepare_archived_crash(state: State<'_, AppState>, id: String) -> CommandResult<AiCrashPreview> {
-    let (exit, lines) = archived_material(&state, &id)?;
+pub async fn prepare_archived_crash(state: State<'_, AppState>, id: String) -> CommandResult<AiCrashPreview> {
+    let app_state = (*state).clone();
+    let (exit, lines) = tokio::task::spawn_blocking(move || archived_material(&app_state, &id)).await??;
     let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
     preview(&ai, exit, &lines, &[])
 }
@@ -668,7 +669,8 @@ pub fn prepare_archived_crash(state: State<'_, AppState>, id: String) -> Command
 #[tauri::command]
 pub async fn analyze_archived_crash(state: State<'_, AppState>, id: String, preview: AiCrashPreview, language: String) -> CommandResult<String> {
     let language = match language.as_str() { "ru" => "Russian", "en" => "English", _ => return Err(invalid("Invalid language")) };
-    let (exit, lines) = archived_material(&state, &id)?;
+    let app_state = (*state).clone();
+    let (exit, lines) = tokio::task::spawn_blocking(move || archived_material(&app_state, &id)).await??;
     ai_openai::renew_if_needed(&state).await?;
     let (sender, model, key) = {
         let ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
