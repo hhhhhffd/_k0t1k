@@ -384,7 +384,7 @@ function saveJar() { void run(async () => { if (await desk.export(project.value!
       </template>
       <template #options>
         <details ref="targetMenu" class="relative min-w-0" @toggle="targetMenu?.open && openTargetCatalog()">
-          <summary class="btn max-w-56 cursor-pointer text-xs"><span class="truncate">{{ target || strings.target }} · {{ loader ? LOADER_LABELS[loader] : strings.loader }} {{ loaderVersion }}</span><ChevronDown :size="14" class="shrink-0" /></summary>
+          <summary class="btn max-w-56 cursor-pointer text-xs"><span class="truncate"><template v-if="target && loader">{{ target }} · {{ LOADER_LABELS[loader] }} {{ loaderVersion }}</template><template v-else>{{ strings.target }}</template></span><ChevronDown :size="14" class="shrink-0" /></summary>
           <div class="absolute bottom-full start-0 z-20 mb-2 flex w-64 max-w-[80vw] flex-col gap-2 rounded-lg border border-line bg-raised p-3 shadow-lg">
             <div v-if="loaderError || catalogError" role="alert" class="break-words text-sm text-danger">{{ catalogError || loaderError }} <button type="button" class="btn" @click="loaderRetry++; openTargetCatalog()">{{ t.gallery.retry }}</button></div>
             <label class="flex flex-col gap-1"><span class="label">{{ strings.target }}</span><SelectMenu :model-value="target" :options="targets" searchable :aria-label="strings.target" :disabled="busy || hasProposal" @update:model-value="chooseTarget($event, loader, '')" /></label>

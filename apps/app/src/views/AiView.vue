@@ -194,7 +194,7 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener('pagehide', fl
     <div class="flex min-h-0 min-w-0 flex-1 flex-col" @focusout="onFocusOut">
       <header class="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-3 py-2 sm:px-4">
         <span class="md:hidden"><button ref="menuButton" type="button" class="btn" :aria-label="labels.history" @click="mobileHistory = true"><History :size="16" />{{ labels.history }}</button></span>
-        <div class="mr-auto flex min-w-0 max-w-full items-baseline gap-2"><h1 ref="heading" tabindex="-1" class="truncate text-base font-semibold sm:text-lg" :title="title">{{ title }}</h1><span v-if="current && sessions.dirty.has(current.id) && !sessions.failures.has(current.id)" class="text-[11px] text-muted">{{ labels.saving }}</span></div>
+        <div class="mr-auto flex min-w-0 max-w-full items-baseline gap-2"><h1 ref="heading" tabindex="-1" class="truncate text-[15px] font-semibold text-fg sm:text-lg" :title="title">{{ title }}</h1><span v-if="current && sessions.dirty.has(current.id) && !sessions.failures.has(current.id)" class="text-[11px] text-muted">{{ labels.saving }}</span></div>
         <nav class="flex items-center gap-1.5" :aria-label="t.settings.sections.ai">
           <RouterLink v-if="screen !== 'chat'" :to="chatLocation" class="btn"><ArrowLeft :size="15" />{{ labels.backToChat }}</RouterLink>
           <template v-else>
