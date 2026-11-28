@@ -882,14 +882,17 @@ pub async fn java_workshop_install(
         .find(|c| !c.disabled && c.uid == Loader::Fabric.uid())
         .map(|c| c.version.clone())
         .ok_or_else(|| AppError::new("No active Fabric Loader"))?;
-    let dir = instance.game_dir(&state.paths);
+    let instances = state.paths.instances_dir();
     job.check()?;
-    tokio::task::spawn_blocking(move||->CommandResult<_>{
-        if !java::inspect_jar(&bytes)?.supports_fabric_loader(&loader){return Err(AppError::new("The built mod does not declare compatibility with this Fabric loader version"));}
-        let dir=dir.canonicalize()?;let mods=dir.join("mods");std::fs::create_dir_all(&mods)?;
-        if mods.canonicalize()?.parent()!=Some(dir.as_path()){return Err(AppError::new("The mods directory must belong to this instance"));}
-        if content::scan_resources(&dir,ResourceKind::Mod)?.iter().any(|r|r.enabled&&r.metadata.as_ref().is_some_and(|m|m.id==id)){return Err(AppError::new("A mod with this ID is already enabled. Disable it before installing the new build."));}
-        Ok(content::write_resource_new(&dir,ResourceKind::Mod,&format!("{id}-{mc}.jar"),&bytes)?)
+    tokio::task::spawn_blocking(move || -> CommandResult<_> {
+        if !java::inspect_jar(&bytes)?.supports_fabric_loader(&loader) {
+            return Err(AppError::new("The built mod does not declare compatibility with this Fabric loader version"));
+        }
+        let dir = io::checked_game_dir(&instances, &instance.id, true)?;
+        if content::scan_resources(&dir, ResourceKind::Mod)?.iter().any(|r| r.enabled && r.metadata.as_ref().is_some_and(|m| m.id == id)) {
+            return Err(AppError::new("A mod with this ID is already enabled. Disable it before installing the new build."));
+        }
+        Ok(content::write_resource_new(&dir, ResourceKind::Mod, &format!("{id}-{mc}.jar"), &bytes)?)
     }).await?
 }
 #[tauri::command]

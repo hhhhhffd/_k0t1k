@@ -46,6 +46,34 @@ fn a_cancelled_job_releases_the_draft_without_publishing_work() {
     assert!(!lock(&store).has_project());
 }
 #[test]
+fn install_and_import_use_the_same_instance_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = temp.path().join("test").join("minecraft");
+    std::fs::create_dir_all(&game).unwrap();
+    assert!(io::checked_game_dir(temp.path(), "test", false).is_err());
+    let created = io::checked_game_dir(temp.path(), "test", true).unwrap();
+    assert_eq!(created, game.canonicalize().unwrap());
+    assert_eq!(
+        created,
+        io::checked_game_dir(temp.path(), "test", false).unwrap()
+    );
+    assert!(io::checked_game_dir(temp.path(), "..", true).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn workshop_rejects_a_linked_instance_or_mods_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let game = root.path().join("a/minecraft");
+    std::fs::create_dir_all(game.join("saves")).unwrap();
+    std::os::unix::fs::symlink(game.join("saves"), game.join("mods")).unwrap();
+    std::os::unix::fs::symlink(root.path().join("a"), root.path().join("b")).unwrap();
+    for id in ["a", "b"] {
+        assert!(io::checked_game_dir(root.path(), id, true).is_err());
+    }
+}
+
+#[test]
 fn exported_source_project_has_the_actual_resource_and_gradle_files() {
     let entries = BTreeMap::from([
         ("build.gradle".into(), b"plugins { id 'java' }".to_vec()),

@@ -1,9 +1,8 @@
 //! Only native picks, previously granted drops and a named instance's mods directory enter a draft.
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
-use k0t1k_core::content::{self, ResourceKind};
 use k0t1k_core::java_workshop::{self as java, JavaProject, SourcePreview, SourceSet};
 use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
@@ -30,6 +29,42 @@ fn regular(path: &Path) -> CommandResult<std::fs::Metadata> {
         }
     }
     Ok(meta)
+}
+// The configured instances root may itself be relocated. Never follow links beneath it
+// when attaching an installed mod or placing an executable JAR into the selected instance.
+pub(super) fn checked_game_dir(
+    instances: &Path,
+    id: &str,
+    create_mods: bool,
+) -> CommandResult<PathBuf> {
+    if !matches!(
+        (
+            Path::new(id).components().next(),
+            Path::new(id).components().count()
+        ),
+        (Some(Component::Normal(_)), 1)
+    ) || id.contains(['/', '\\', ':'])
+    {
+        return Err(AppError::new("Invalid instance ID"));
+    }
+    let instance = instances.canonicalize()?.join(id);
+    let game = instance.join("minecraft");
+    let mods = game.join("mods");
+    for path in [&instance, &game] {
+        if !regular(path)?.is_dir() {
+            return Err(AppError::new("Invalid instance game directory"));
+        }
+    }
+    if create_mods
+        && let Err(e) = std::fs::create_dir(&mods)
+        && e.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(e.into());
+    }
+    if !regular(&mods)?.is_dir() {
+        return Err(AppError::new("Missing mods directory"));
+    }
+    Ok(game)
 }
 pub(super) fn bounded_read(path: &Path, limit: usize) -> CommandResult<Vec<u8>> {
     let meta = regular(path)?;
@@ -77,22 +112,15 @@ pub(super) async fn open_input(
             instance_id,
             file_name,
         } => {
-            let dir = crate::content::instance_of(state, &instance_id)
-                .await?
-                .game_dir(&state.paths);
+            let id = crate::content::instance_of(state, &instance_id).await?.id;
+            let instances = state.paths.instances_dir();
             tokio::task::spawn_blocking(move || -> CommandResult<_> {
-                let path = Path::new(&file_name);
-                if path.components().count() != 1 || file_name.contains(['/', '\\', ':']) {
+                let name = file_name.strip_suffix(".disabled").unwrap_or(&file_name);
+                if jar_name(Path::new(name))? != name {
                     return Err(AppError::new("Expected a mod filename"));
                 }
-                let root = dir.canonicalize()?;
-                let mods = root.join("mods");
-                if !regular(&mods)?.is_dir() {
-                    return Err(AppError::new("Missing mods directory"));
-                }
-                regular(&mods.join(path))?;
-                let bytes =
-                    content::read_resource(&root, ResourceKind::Mod, &file_name, MAX_JAR as u64)?;
+                let root = checked_game_dir(&instances, &id, false)?;
+                let bytes = bounded_read(&root.join("mods").join(&file_name), MAX_JAR)?;
                 Ok(Some((java::inspect_jar(&bytes)?, Some(file_name))))
             })
             .await?
