@@ -156,12 +156,17 @@ pub async fn elyby_login(
             result = auth::elyby::authenticate(&state.http, username, &password, totp) => result.map_err(AppError::from),
         }
     };
-    state.elyby_login.lock().unwrap_or_else(|p| p.into_inner()).finish(attempt_id, || {
-        Ok(match response? {
-            ElybyLogin::Done(secrets) => ElybyLoginResult { account: Some(auth::save_account(&state.paths, secrets)?), two_factor_required: false },
-            ElybyLogin::TwoFactorRequired => ElybyLoginResult { account: None, two_factor_required: true },
-        })
-    })
+    let mut flow = state.elyby_login.lock().unwrap_or_else(|p| p.into_inner());
+    match response {
+        Ok(ElybyLogin::TwoFactorRequired) => {
+            flow.wait_for_code(attempt_id)?;
+            Ok(ElybyLoginResult { account: None, two_factor_required: true })
+        }
+        Ok(ElybyLogin::Done(secrets)) => flow.finish(attempt_id, || {
+            Ok(ElybyLoginResult { account: Some(auth::save_account(&state.paths, secrets)?), two_factor_required: false })
+        }),
+        Err(error) => flow.finish(attempt_id, || Err(error)),
+    }
 }
 
 #[cfg(test)]

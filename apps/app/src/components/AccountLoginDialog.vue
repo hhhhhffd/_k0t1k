@@ -1,3 +1,13 @@
+<script lang="ts">
+import { ref as sharedRef } from 'vue'
+// Only the local attempt is shared across remounts, never the login, password or second factor.
+let reservation: Promise<number> | null = null
+let completion: Promise<void> | null = null
+const busy = sharedRef(false)
+const cancellingElyby = sharedRef(false)
+const elybySaved = sharedRef(0)
+</script>
+
 <script setup lang="ts">
 import { Check, Copy, ExternalLink, X } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
@@ -67,10 +77,7 @@ const username = ref('')
 const password = ref('')
 const totp = ref('')
 const needsTotp = ref(false)
-const busy = ref(false)
-const cancellingElyby = ref(false)
-let reservation: Promise<number> | null = null
-let completion: Promise<void> | null = null
+watch(elybySaved, () => { if (props.kind === 'elyby') closeElyby() })
 
 function closeElyby() {
   if (closed) return
@@ -80,40 +87,42 @@ function closeElyby() {
 }
 
 async function submitElyby(start: Promise<number>) {
+  let awaitingCode = false
   try {
     const id = await start
-    if (cancellingElyby.value) return
+    if (cancellingElyby.value || reservation !== start) return
     const result = await elybyLogin(id, username.value, password.value, needsTotp.value ? totp.value : null)
-    if (result.twoFactorRequired) needsTotp.value = true
-    else { await store.load(); closeElyby() }
+    if (reservation !== start) return
+    awaitingCode = result.twoFactorRequired
+    if (awaitingCode) needsTotp.value = true
+    else { await store.load(); elybySaved.value++ }
   } catch (e) {
-    elybyError.value = String(e)
+    if (reservation === start) elybyError.value = String(e)
   } finally {
-    // While cancelling, keep the reservation available, including if a cancel IPC needs a retry.
-    if (!cancellingElyby.value) { busy.value = false; reservation = null; completion = null }
+    if (reservation === start && !cancellingElyby.value) {
+      busy.value = false; completion = null
+      if (!awaitingCode) reservation = null
+    }
   }
 }
 function signInElyby() {
   if (busy.value || cancellingElyby.value) return
   elybyError.value = ''; busy.value = true
-  reservation = beginElybyLogin()
+  reservation ??= beginElybyLogin()
   completion = submitElyby(reservation)
 }
 async function cancelElybyAttempt() {
   if (cancellingElyby.value) return
   if (!reservation) return closeElyby()
   cancellingElyby.value = true
-  let id: number
-  try { id = await reservation } catch { return closeElyby() } // No reservation was issued.
+  const id = await reservation.catch(() => null) // If reserve failed, no POST could have been sent.
   try {
-    const cancelled = await cancelElybyLogin(id)
-    // If the save already won, let its normal success handler update the account list first.
-    if (!cancelled) await completion
+    if (id !== null && !await cancelElybyLogin(id)) await completion // A committed save still wins.
+    reservation = null; completion = null; busy.value = false
     closeElyby()
   } catch (e) {
     elybyError.value = String(e)
-    cancellingElyby.value = false
-  }
+  } finally { cancellingElyby.value = false }
 }
 
 watch(() => microsoftLogin.status, (status) => {

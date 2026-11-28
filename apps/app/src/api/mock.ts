@@ -886,9 +886,12 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       attempt.running = true
       await sleep(400)
       if (elybyAttempt !== attempt) throw new Error('ely.by sign-in was cancelled')
+      if (a.password !== 'wrong' && (a.username as string).includes('2fa') && !a.totp) {
+        attempt.running = false
+        return { account: null, twoFactorRequired: true } satisfies ElybyLoginResult
+      }
       elybyAttempt = null
       if (a.password === 'wrong') throw 'Неверный логин или пароль ely.by'
-      if ((a.username as string).includes('2fa') && !a.totp) return { account: null, twoFactorRequired: true } satisfies ElybyLoginResult
       return { account: mockPremiumAccount('elyby', (a.username as string).split('@')[0]), twoFactorRequired: false } satisfies ElybyLoginResult
     }
     case 'export_account':

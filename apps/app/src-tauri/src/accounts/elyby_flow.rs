@@ -32,7 +32,9 @@ fn already_running() -> AppError {
 }
 
 impl ElybyFlow {
-    pub(crate) fn is_active(&self) -> bool { self.pending.is_some() }
+    pub(crate) fn is_active(&self) -> bool {
+        self.pending.is_some()
+    }
 
     pub(super) fn reserve(&mut self) -> CommandResult<u64> {
         if self.pending.is_some() {
@@ -61,6 +63,16 @@ impl ElybyFlow {
         }
         pending.running = true;
         Ok(pending.cancel.subscribe())
+    }
+
+    pub(super) fn wait_for_code(&mut self, id: u64) -> CommandResult<()> {
+        let attempt = self
+            .pending
+            .as_mut()
+            .filter(|p| p.id == id && p.running)
+            .ok_or_else(cancelled)?;
+        attempt.running = false; // The same attempt is still active while the user retrieves the code.
+        Ok(())
     }
 
     /// True only when this exact attempt has now been stopped and cannot save an account.
@@ -131,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_attempt_or_two_factor_challenge_does_not_hold_the_slot() {
+    fn failures_release_the_slot_but_waiting_for_a_second_factor_is_still_a_sign_in() {
         let mut flow = ElybyFlow::default();
         let failed = flow.reserve().unwrap();
         flow.start(failed).unwrap();
@@ -143,7 +155,16 @@ mod tests {
         );
         let challenge = flow.reserve().unwrap();
         flow.start(challenge).unwrap();
+        flow.wait_for_code(challenge).unwrap();
+        assert!(flow.is_active());
+        assert!(flow.reserve().is_err());
+        flow.start(challenge).unwrap();
         flow.finish(challenge, || Ok(())).unwrap();
-        assert!(flow.reserve().is_ok());
+        let cancelled = flow.reserve().unwrap();
+        flow.start(cancelled).unwrap();
+        flow.wait_for_code(cancelled).unwrap();
+        assert!(flow.cancel(cancelled));
+        assert!(!flow.is_active());
+        assert!(flow.start(cancelled).is_err());
     }
 }
