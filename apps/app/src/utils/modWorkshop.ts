@@ -9,6 +9,7 @@ export interface WorkshopRequest {
   path?: string
   minecraftVersion: string
   loader: LoaderId | null
+  loaderVersion: string
 }
 
 // A desktop file path is a navigation handoff, not a URL parameter or a saved preference.

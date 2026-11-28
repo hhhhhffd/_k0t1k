@@ -21,7 +21,7 @@ const messageWarning = computed(() => !!modCompat.prompt && (requirements.value.
 function workshop(option: MigrationOption) {
   const prompt = modCompat.prompt
   if (!prompt?.migrationLoader) return
-  void openModWorkshop(router, { instanceId: prompt.instanceId, fileName: option.fileName, path: option.path, minecraftVersion: prompt.minecraftVersion, loader: prompt.migrationLoader })
+  void openModWorkshop(router, { instanceId: prompt.instanceId, fileName: option.fileName, path: option.path, minecraftVersion: prompt.minecraftVersion, loader: prompt.migrationLoader, loaderVersion: prompt.migrationLoaderVersion })
   modCompat.closePrompt()
 }
 const requirements = computed(() => [...new Set(modCompat.prompt?.mods.flatMap((mod) => mod.dependencies.map((dep) => dependencyName(dep.id))))])

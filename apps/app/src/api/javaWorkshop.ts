@@ -1,19 +1,20 @@
 import { call } from './commands'
+import type { LoaderId } from './types'
 
 export interface JavaSource { path: string; content: string }
 export interface JavaDraft {
-  revision: number; name: string; entrypoint: string; minecraft: string; imported: boolean
+  revision: number; name: string; entrypoint: string; minecraft: string; loader: LoaderId; loaderVersion: string; imported: boolean
   files: JavaSource[]; proposal: JavaSource[]; messages: { role: 'user' | 'assistant'; content: string }[]
   diagnostics: string | null; built: boolean
   fileName: string | null; needsSources: boolean
-  environment: { minecraft: string; loaderVersion: string; fabricApi: string | null; loomVersion: string; javaMajor: number; remap: boolean } | null
+  environment: { minecraft: string; loaderVersion: string; fabricApi?: string | null; loomVersion?: string; javaMajor: number; remap?: boolean } | null
   dependencies: string[]; deletes: string[]; checkedProposal: boolean
 }
 export type JavaInput = { kind: 'new'; id: string; name: string } | { kind: 'installed'; instanceId: string; fileName: string } | { kind: 'pickJar'; expectedName?: string; grantedPath?: string } | { kind: 'pickProject' }
 export const javaWorkshop = {
   status: () => call<JavaDraft | null>('java_workshop_status'),
-  start: (expected: number | null, minecraft: string, input: JavaInput) => call<JavaDraft | null>('java_workshop_start', { expected, minecraft, input }),
-  retarget: (revision: number, minecraft: string) => call<JavaDraft>('java_workshop_retarget', { revision, minecraft }),
+  start: (expected: number | null, minecraft: string, input: JavaInput, loader: LoaderId, loaderVersion: string) => call<JavaDraft | null>('java_workshop_start', { expected, minecraft, input, loader, loaderVersion }),
+  retarget: (revision: number, minecraft: string, loader: LoaderId, loaderVersion: string) => call<JavaDraft>('java_workshop_retarget', { revision, minecraft, loader, loaderVersion }),
   sources: (revision: number) => call<JavaDraft | null>('java_workshop_sources', { revision }),
   ask: (revision: number, destination: string, model: string, message: string, includeDiagnostics: boolean) => call<JavaDraft>('java_workshop_ask', { revision, destination, model, message, includeDiagnostics }),
   review: (revision: number, apply: boolean) => call<JavaDraft>('java_workshop_review', { revision, apply }),

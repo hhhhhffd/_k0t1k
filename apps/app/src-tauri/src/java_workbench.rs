@@ -10,12 +10,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use k0t1k_core::ai::{Message, Role};
 use k0t1k_core::component::MINECRAFT_UID;
-use k0t1k_core::content::{self, ResourceKind};
+use k0t1k_core::content::{self, Loader, ResourceKind};
 use k0t1k_core::download::{Checksum, download_checked};
 use k0t1k_core::java_workshop::{self as java, JavaProject, SourcePreview, SourceSet};
-use k0t1k_core::meta::Loader;
-use k0t1k_core::workshop_loom::{self as loom, LoomTarget};
 use k0t1k_core::workshop_runner::GradleWorkspace;
+use k0t1k_core::workshop_targets::{self, WorkshopTarget};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
@@ -41,8 +40,8 @@ pub struct Desk {
 struct Draft {
     project: Arc<JavaProject>,
     workspace: Arc<GradleWorkspace>,
-    environment: Option<LoomTarget>,
-    minecraft: String,
+    target: Arc<WorkshopTarget>,
+    managed_scaffold: bool,
     file_name: Option<String>,
     files: SourceSet,
     libraries: Libraries,
@@ -61,10 +60,12 @@ pub struct View {
     name: String,
     entrypoint: String,
     minecraft: String,
+    loader: Loader,
+    loader_version: String,
     imported: bool,
     file_name: Option<String>,
     needs_sources: bool,
-    environment: Option<LoomTarget>,
+    environment: Option<WorkshopTarget>,
     dependencies: Vec<String>,
     files: Vec<SourcePreview>,
     messages: Vec<Message>,
@@ -90,8 +91,9 @@ impl Draft {
         self.candidate = None;
     }
     fn context(&self) -> String {
-        serde_json::json!({"minecraft": self.minecraft, "loader": "Fabric", "environment":self.environment,
-            "projectName":self.project.name, "id":self.project.id, "entrypoint": self.project.entrypoint, "source":self.file_name,
+        serde_json::json!({"minecraft": self.target.minecraft, "loader": self.target.loader, "loaderVersion":self.target.loader_version,
+            "environment":self.target.as_ref(), "launcherManagedBuild":self.managed_scaffold, "originalLoader":self.project.loader,
+            "projectName":self.project.name, "id":self.project.id, "originalEntrypoint": self.project.entrypoint, "source":self.file_name,
             "attachedLibraries": self.libraries.keys().collect::<Vec<_>>()}).to_string()
     }
 }
@@ -122,11 +124,13 @@ impl Desk {
                 revision: self.revision,
                 name: d.project.name.clone(),
                 entrypoint: d.project.entrypoint.clone(),
-                minecraft: d.minecraft.clone(),
+                minecraft: d.target.minecraft.clone(),
+                loader: d.target.loader,
+                loader_version: d.target.loader_version.clone(),
                 imported: d.file_name.is_some(),
                 file_name: d.file_name.clone(),
                 needs_sources: d.project.needs_sources(&files),
-                environment: d.environment.clone(),
+                environment: d.managed_scaffold.then(|| (*d.target).clone()),
                 dependencies: d.libraries.keys().cloned().collect(),
                 files,
                 messages: d.messages.clone(),
@@ -295,39 +299,24 @@ pub enum Input {
     PickProject,
 }
 
-async fn open_draft(
-    state: &AppState,
+fn open_draft(
     project: JavaProject,
-    minecraft: String,
+    target: WorkshopTarget,
     file_name: Option<String>,
     native_project: bool,
-    job: &Job<'_>,
 ) -> CommandResult<Draft> {
-    let mut files = SourceSet::new(project.initial_sources(&minecraft)?)?;
-    let environment = if native_project {
-        None
-    } else {
-        job.stage("Resolving Minecraft, Fabric Loader, Loom and Fabric API");
-        let target = job
-            .wait(async { Ok(loom::resolve(&state.http, &minecraft).await?) })
-            .await?;
-        let scripts = loom::scaffold(&target)?
-            .into_iter()
-            .map(|(path, data)| {
-                Ok(SourcePreview {
-                    path,
-                    content: String::from_utf8(data)?,
-                })
-            })
-            .collect::<CommandResult<Vec<_>>>()?;
-        files.apply(scripts)?;
-        Some(target)
-    };
+    let managed_scaffold = !native_project || project.loader != target.loader;
+    let sources = SourceSet::new(project.initial_sources_for(
+        &target.minecraft,
+        target.loader,
+        &target.loader_version,
+    )?)?;
+    let files = target::configure(&sources, project.loader, None, &target, managed_scaffold)?;
     Ok(Draft {
         project: Arc::new(project),
         workspace: Arc::new(GradleWorkspace::new()?),
-        environment,
-        minecraft,
+        target: Arc::new(target),
+        managed_scaffold,
         file_name,
         files,
         libraries: BTreeMap::new(),
@@ -346,6 +335,8 @@ pub async fn java_workshop_start(
     store: Store<'_>,
     expected: Option<u64>,
     minecraft: String,
+    loader: Loader,
+    loader_version: String,
     input: Input,
 ) -> CommandResult<Option<View>> {
     if minecraft.is_empty()
@@ -359,11 +350,21 @@ pub async fn java_workshop_start(
     }
     let job = Job::begin(&store, expected, "Opening project")?;
     let native = matches!(input, Input::PickProject);
-    let Some((project, name)) = io::open_input(app, &state, input).await? else {
+    let Some((project, name)) =
+        io::open_input(app, &state, input, loader, &minecraft, &loader_version).await?
+    else {
         return Ok(None);
     };
-    job.check()?;
-    let draft = open_draft(&state, project, minecraft, name, native, &job).await?;
+    job.stage("Resolving the selected mod loader and its development kit");
+    let target = job
+        .wait(async {
+            Ok(
+                workshop_targets::resolve(&state.http, &minecraft, loader, Some(&loader_version))
+                    .await?,
+            )
+        })
+        .await?;
+    let draft = open_draft(project, target, name, native)?;
     let mut d = lock(&store);
     d.check(expected)?;
     job.check()?;
@@ -376,6 +377,8 @@ pub async fn java_workshop_retarget(
     store: Store<'_>,
     revision: u64,
     minecraft: String,
+    loader: Loader,
+    loader_version: String,
 ) -> CommandResult<View> {
     if minecraft.is_empty()
         || minecraft.len() > 80
@@ -387,7 +390,7 @@ pub async fn java_workshop_retarget(
         return Err(AppError::new("Choose a Minecraft version"));
     }
     let job = Job::begin(&store, Some(revision), "Updating build target")?;
-    let (files, old) = {
+    let (project, files, old, was_managed) = {
         let mut desk = lock(&store);
         let d = desk.draft(revision)?;
         if d.pending() {
@@ -395,23 +398,42 @@ pub async fn java_workshop_retarget(
                 "Review current changes before switching targets",
             ));
         }
-        (d.files.clone(), d.environment.clone())
-    };
-    let next = if old.is_some() {
-        Some(
-            job.wait(async { Ok(loom::resolve(&state.http, &minecraft).await?) })
-                .await?,
+        (
+            d.project.clone(),
+            d.files.clone(),
+            d.target.clone(),
+            d.managed_scaffold,
         )
-    } else {
-        None
     };
-    let files = target::switch(&files, old.as_ref(), next.as_ref(), &minecraft)?;
+    let next = job
+        .wait(async {
+            Ok(
+                workshop_targets::resolve(&state.http, &minecraft, loader, Some(&loader_version))
+                    .await?,
+            )
+        })
+        .await?;
+    let managed = was_managed || old.loader != next.loader;
+    let sources = project.retarget_descriptors(
+        &files,
+        old.loader,
+        next.loader,
+        &minecraft,
+        &loader_version,
+    )?;
+    let files = target::configure(
+        &sources,
+        old.loader,
+        was_managed.then_some(old.as_ref()),
+        &next,
+        managed,
+    )?;
     let mut desk = lock(&store);
     job.check()?;
     let d = desk.draft(revision)?;
     d.files = files;
-    d.environment = next;
-    d.minecraft = minecraft;
+    d.target = Arc::new(next);
+    d.managed_scaffold = managed;
     d.artifact = None;
     d.candidate = None;
     d.diagnostics = None;
@@ -592,7 +614,7 @@ pub fn java_workshop_review(store: Store<'_>, revision: u64, apply: bool) -> Com
 struct Snapshot {
     project: Arc<JavaProject>,
     workspace: Arc<GradleWorkspace>,
-    minecraft: String,
+    target: Arc<WorkshopTarget>,
     files: SourceSet,
     libraries: Libraries,
 }
@@ -601,13 +623,17 @@ impl Snapshot {
         Self {
             project: d.project.clone(),
             workspace: d.workspace.clone(),
-            minecraft: d.minecraft.clone(),
+            target: d.target.clone(),
             files: d.files.clone(),
             libraries: d.libraries.clone(),
         }
     }
     fn materialize(&self, candidate: &[SourcePreview]) -> CommandResult<BTreeMap<String, Vec<u8>>> {
-        let mut files = self.project.workspace_files(candidate, &self.minecraft)?;
+        let mut files = self.project.workspace_files_for(
+            candidate,
+            &self.target.minecraft,
+            self.target.loader,
+        )?;
         for (path, bytes) in &self.libraries {
             if files.contains_key(path) {
                 return Err(AppError::new(format!(
@@ -634,19 +660,29 @@ impl Snapshot {
         job.check()?;
         let output = self
             .workspace
-            .build(&files, network, job.cancel.clone(), |s| job.stage(s))
+            .build_with_runtime(
+                self.target.runtime,
+                &files,
+                network,
+                job.cancel.clone(),
+                |s| job.stage(s),
+            )
             .await?;
         job.check()?;
         job.stage("Checking production JAR");
         let p = self.project.clone();
-        let mc = self.minecraft.clone();
-        tokio::task::spawn_blocking(move || ->CommandResult<_> {
-            let mut valid=None;let mut errors=Vec::new();
-            for bytes in output {match p.check_gradle_artifact(&bytes,&sources,&mc){
-                Ok(())=>{if valid.is_some(){return Err(AppError::new("The build produced multiple matching production JARs; choose a single output in the Gradle project"));}valid=Some(bytes);}
-                Err(e)=>errors.push(e.to_string())
-            }}
-            valid.ok_or_else(||AppError::new(format!("No verified production JAR for {} on {mc}. {}",p.id,errors.join("; "))))
+        let target = self.target.clone();
+        tokio::task::spawn_blocking(move || -> CommandResult<_> {
+            let mut valid = None;
+            let mut errors = Vec::new();
+            for bytes in output {
+                match p.check_gradle_artifact_for(&bytes, &sources, &target.minecraft, target.loader, &target.loader_version) {
+                    Ok(()) if valid.is_some() => return Err(AppError::new("The build produced multiple matching production JARs; choose a single output in the Gradle project")),
+                    Ok(()) => valid = Some(bytes),
+                    Err(e) => errors.push(e.to_string()),
+                }
+            }
+            valid.ok_or_else(|| AppError::new(format!("No verified {} JAR for {} on Minecraft {}: {}", target.loader.modrinth_id(), p.id, target.minecraft, errors.join("; "))))
         }).await?
     }
 }
@@ -745,7 +781,10 @@ async fn verify_candidate(
         job.check()?;
         // The network permission applies to the submitted candidate, not to later changes
         // a model may make to an executable Gradle script. Repairs use only the draft cache.
-        match snap.build(&candidate, allow_network && attempt == 0, &job).await {
+        match snap
+            .build(&candidate, allow_network && attempt == 0, &job)
+            .await
+        {
             Ok(bytes) => {
                 log = None;
                 verified = Some(Arc::new(bytes));
@@ -759,7 +798,8 @@ async fn verify_candidate(
         if attempt == MAX_REPAIRS {
             break;
         }
-        let imports = repair::removed_imports(&snap.files, &candidate, log.as_deref().unwrap_or_default());
+        let imports =
+            repair::removed_imports(&snap.files, &candidate, log.as_deref().unwrap_or_default());
         if !imports.is_empty() {
             job.stage("Restoring missing type imports from the reviewed sources");
             candidate.apply(imports)?;
@@ -822,7 +862,12 @@ pub async fn java_workshop_export_project(
         }
         Snapshot::from(d)
     };
-    let name = format!("{}-{}-project.zip", snap.project.id, snap.minecraft);
+    let name = format!(
+        "{}-{}-{}-project.zip",
+        snap.project.id,
+        snap.target.loader.modrinth_id(),
+        snap.target.minecraft
+    );
     let bytes = tokio::task::spawn_blocking(move || {
         io::zip_project(snap.materialize(&snap.files.previews())?)
     })
@@ -844,7 +889,12 @@ pub async fn java_workshop_export(
             return Err(AppError::new("Review current changes before export"));
         }
         (
-            format!("{}-{}.jar", d.project.id, d.minecraft),
+            format!(
+                "{}-{}-{}.jar",
+                d.project.id,
+                d.target.loader.modrinth_id(),
+                d.target.minecraft
+            ),
             d.artifact
                 .clone()
                 .ok_or_else(|| AppError::new("Build a JAR first"))?,
@@ -859,18 +909,27 @@ pub async fn java_workshop_install(
     revision: u64,
     instance_id: String,
 ) -> CommandResult<String> {
-    let job = Job::begin(&store, Some(revision), "Installing verified JAR")?;
-    let _stopped = state.edit_stopped_instance(&instance_id)?;
-    let instance = crate::content::instance_of(&state, &instance_id).await?;
-    let (id, mc, bytes) = {
-        let mut desk = lock(&store);
+    install_reviewed(&state, &store, revision, &instance_id).await
+}
+
+async fn install_reviewed(
+    state: &AppState,
+    store: &Mutex<Desk>,
+    revision: u64,
+    instance_id: &str,
+) -> CommandResult<String> {
+    let job = Job::begin(store, Some(revision), "Installing verified JAR")?;
+    let _stopped = state.edit_stopped_instance(instance_id)?;
+    let instance = crate::content::instance_of(state, instance_id).await?;
+    let (id, target, bytes) = {
+        let mut desk = lock(store);
         let d = desk.draft(revision)?;
         if d.pending() {
             return Err(AppError::new("Review current changes first"));
         }
         (
             d.project.id.clone(),
-            d.minecraft.clone(),
+            d.target.clone(),
             d.artifact
                 .clone()
                 .ok_or_else(|| AppError::new("Build a JAR first"))?,
@@ -879,31 +938,32 @@ pub async fn java_workshop_install(
     if !instance
         .components
         .iter()
-        .any(|c| c.uid == MINECRAFT_UID && !c.disabled && c.version == mc)
-        || content::modcompat::loader_of_components(&instance.components)
-            != Some(content::Loader::Fabric)
+        .any(|c| c.uid == MINECRAFT_UID && !c.disabled && c.version == target.minecraft)
+        || content::modcompat::loader_of_components(&instance.components) != Some(target.loader)
+        || !instance.components.iter().any(|c| {
+            !c.disabled
+                && c.uid == crate::versions::meta_loader(target.loader).uid()
+                && c.version == target.loader_version
+        })
     {
-        return Err(AppError::new(
-            "Choose a stopped instance with matching Minecraft and an active Fabric loader",
-        ));
+        return Err(AppError::new(format!(
+            "Choose a stopped Minecraft {} instance with {} {} enabled",
+            target.minecraft,
+            target.loader.modrinth_id(),
+            target.loader_version
+        )));
     }
-    let loader = instance
-        .components
-        .iter()
-        .find(|c| !c.disabled && c.uid == Loader::Fabric.uid())
-        .map(|c| c.version.clone())
-        .ok_or_else(|| AppError::new("No active Fabric Loader"))?;
     let instances = state.paths.instances_dir();
     job.check()?;
     tokio::task::spawn_blocking(move || -> CommandResult<_> {
-        if !java::inspect_jar(&bytes)?.supports_fabric_loader(&loader) {
-            return Err(AppError::new("The built mod does not declare compatibility with this Fabric loader version"));
+        if !java::inspect_jar(&bytes)?.supports_loader(target.loader, &target.loader_version) {
+            return Err(AppError::new("The built artifact does not support the instance's mod loader version"));
         }
         let dir = io::checked_game_dir(&instances, &instance.id, true)?;
         if content::scan_resources(&dir, ResourceKind::Mod)?.iter().any(|r| r.enabled && r.metadata.as_ref().is_some_and(|m| m.id == id)) {
             return Err(AppError::new("A mod with this ID is already enabled. Disable it before installing the new build."));
         }
-        Ok(content::write_resource_new(&dir, ResourceKind::Mod, &format!("{id}-{mc}.jar"), &bytes)?)
+        Ok(content::write_resource_new(&dir, ResourceKind::Mod, &format!("{id}-{}-{}.jar", target.loader.modrinth_id(), target.minecraft), &bytes)?)
     }).await?
 }
 #[tauri::command]

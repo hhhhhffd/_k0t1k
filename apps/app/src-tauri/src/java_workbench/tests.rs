@@ -103,8 +103,8 @@ fn reviewing_a_verified_candidate_promotes_only_its_jar() {
         draft: Some(Draft {
             project: Arc::new(p),
             workspace: Arc::new(GradleWorkspace::new().unwrap()),
-            environment: None,
-            minecraft: "1.20.1".into(),
+            target: Arc::new(target::tests::kit(Loader::Fabric, "1.20.1", "0.20.1")),
+            managed_scaffold: true,
             file_name: None,
             files,
             libraries: BTreeMap::new(),
@@ -128,11 +128,120 @@ fn reviewing_a_verified_candidate_promotes_only_its_jar() {
     );
 }
 
+#[tokio::test]
+async fn only_a_matching_stopped_instance_receives_the_reviewed_jar() {
+    use k0t1k_core::{component::ComponentSpec, instance::NewInstance};
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new(crate::datadir::DataLocation {
+        root: dir.path().into(),
+        exe_dir: dir.path().into(),
+        source: crate::datadir::DataDirSource::Custom,
+    })
+    .unwrap();
+    let mc = "1.20.6";
+    let lv = "0.26.3";
+    let spec = |uid: &str, v: &str| ComponentSpec {
+        uid: uid.into(),
+        version: v.into(),
+        disabled: false,
+        dependency_only: false,
+    };
+    let instance = state
+        .instances
+        .create(NewInstance {
+            name: "Synthetic installation".into(),
+            icon: None,
+            group: None,
+            managed_pack: None,
+            components: vec![
+                spec(MINECRAFT_UID, mc),
+                spec(crate::versions::meta_loader(Loader::Quilt).uid(), lv),
+            ],
+        })
+        .unwrap();
+    let mods = state
+        .paths
+        .instances_dir()
+        .join(&instance.id)
+        .join("minecraft/mods");
+    let descriptor = serde_json::json!({"schema_version":1,"quilt_loader":{"group":"workshop","id":"fixture_assets","version":"1.0","metadata":{"name":"Fixture"},"depends":[{"id":"minecraft","versions":mc},{"id":"quilt_loader","versions":lv}]}});
+    let bytes = io::zip_project(BTreeMap::from([
+        (
+            "quilt.mod.json".into(),
+            serde_json::to_vec(&descriptor).unwrap(),
+        ),
+        (
+            "assets/fixture_assets/lang/en_us.json".into(),
+            b"{}".to_vec(),
+        ),
+    ]))
+    .unwrap();
+    let imported = java::inspect_jar(&bytes).unwrap();
+    let mut draft = open_draft(
+        imported,
+        target::tests::kit(Loader::Quilt, mc, lv),
+        Some("fixture.jar".into()),
+        false,
+    )
+    .unwrap();
+    draft
+        .project
+        .check_gradle_artifact_for(&bytes, &draft.files.previews(), mc, Loader::Quilt, lv)
+        .unwrap();
+    draft.artifact = Some(Arc::new(bytes.clone()));
+    let store = Mutex::new(Desk {
+        revision: 1,
+        draft: Some(draft),
+        ..Desk::default()
+    });
+    for (game, family, version) in [
+        ("1.20.1", Loader::Quilt, lv),
+        (mc, Loader::Fabric, lv),
+        (mc, Loader::Quilt, "0.26.2"),
+    ] {
+        state
+            .instances
+            .update(&instance.id, |i| {
+                i.components = vec![
+                    spec(MINECRAFT_UID, game),
+                    spec(crate::versions::meta_loader(family).uid(), version),
+                ]
+            })
+            .unwrap();
+        assert!(
+            install_reviewed(&state, &store, 1, &instance.id)
+                .await
+                .is_err()
+        );
+        assert!(!mods.join("fixture_assets-quilt-1.20.6.jar").exists());
+    }
+    state
+        .instances
+        .update(&instance.id, |i| i.components = instance.components.clone())
+        .unwrap();
+    let (session, _cancel) = state.reserve(&instance.id, &instance.name).unwrap();
+    assert!(
+        install_reviewed(&state, &store, 1, &instance.id)
+            .await
+            .is_err()
+    );
+    state.running().remove(&session);
+    let name = install_reviewed(&state, &store, 1, &instance.id)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(mods.join(name)).unwrap(), bytes);
+    assert!(
+        install_reviewed(&state, &store, 1, &instance.id)
+            .await
+            .is_err()
+    );
+}
+
 /// Opt-in on a machine with Docker, public dependency access and an already installed local model.
 /// Only this synthetic project is sent to loopback. Never launches the built mod or the game.
 #[tokio::test]
 #[ignore = "requires local Ollama, Docker, the official Gradle image and Minecraft dependencies"]
-async fn local_ollama_writes_and_builds_a_fabric_api_mod() {
+async fn local_ollama_builds_for_the_selected_loader() {
     let model = std::env::var("K0T1K_TEST_OLLAMA_MODEL").expect("choose an installed local model");
     assert!(!model.to_ascii_lowercase().contains("cloud"));
     let dest = "http://127.0.0.1:11434/api/chat";
@@ -151,19 +260,21 @@ async fn local_ollama_writes_and_builds_a_fabric_api_mod() {
     })
     .unwrap();
     let store = Mutex::new(Desk::default());
-    let draft = {
-        let job = Job::begin(&store, None, "fixture").unwrap();
-        open_draft(
-            &state,
-            java::create_project("lantern_events", "Lantern Events").unwrap(),
-            game.clone(),
-            None,
-            false,
-            &job,
-        )
+    let family = std::env::var("WORKSHOP_TEST_LOADER").unwrap_or_else(|_| "fabric".into());
+    let loader = Loader::from_modrinth_id(&family).expect("valid mod loader");
+    let version = std::env::var("WORKSHOP_TEST_LOADER_VERSION").ok();
+    let selected = workshop_targets::resolve(&state.http, &game, loader, version.as_deref())
         .await
-        .unwrap()
-    };
+        .unwrap();
+    let project = java::create_project_for(
+        loader,
+        "lantern_events",
+        "Lantern Events",
+        &game,
+        &selected.loader_version,
+    )
+    .unwrap();
+    let draft = open_draft(project, selected, None, false).unwrap();
     let context = draft.context();
     let files = draft.files.clone();
     {
@@ -172,7 +283,40 @@ async fn local_ollama_writes_and_builds_a_fabric_api_mod() {
         desk.changed();
     }
     let (_tx, rx) = watch::channel(false);
-    let instruction = "Update the existing Java Fabric initializer in this project. In onInitialize register net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTED and print exactly 'Lantern server ready' inside the callback. Preserve the existing class/package and mod ID. Do not add unrelated files. Return the complete changed Java file for review.";
+    let (instruction, symbols): (&str, [&[u8]; 3]) = match loader {
+        Loader::Fabric => (
+            "In the existing Fabric initializer register net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTED. Print exactly 'Lantern server ready' inside the callback. Preserve the original entrypoint, class, package and mod ID.",
+            [
+                b"ServerLifecycleEvents",
+                b"SERVER_STARTED",
+                b"Lantern server ready",
+            ],
+        ),
+        Loader::Forge => (
+            "In the existing Forge @Mod class constructor, check net.minecraftforge.fml.ModList.get().isLoaded(\"minecraft\"). If true, print exactly 'Lantern mod ready'. Preserve this Forge mod's annotation, class, package and ID; don't add unrelated files.",
+            [
+                b"net/minecraftforge/fml/ModList",
+                b"isLoaded",
+                b"Lantern mod ready",
+            ],
+        ),
+        Loader::NeoForge => (
+            "In the existing NeoForge @Mod class constructor, check net.neoforged.fml.ModList.get().isLoaded(\"minecraft\"). If true, print exactly 'Lantern mod ready'. Preserve this NeoForge mod's annotation, class, package and ID; don't add unrelated files.",
+            [
+                b"net/neoforged/fml/ModList",
+                b"isLoaded",
+                b"Lantern mod ready",
+            ],
+        ),
+        Loader::Quilt => (
+            "In the existing native Quilt entrypoint, use org.quiltmc.loader.api.QuiltLoader.isModLoaded(\"minecraft\"). If true, print exactly 'Lantern mod ready'. Keep the original entrypoint interface and existing class/package and ID.",
+            [
+                b"org/quiltmc/loader/api/QuiltLoader",
+                b"isModLoaded",
+                b"Lantern mod ready",
+            ],
+        ),
+    };
     let p = workshop_agent::run(
         &state,
         dest,
@@ -186,7 +330,11 @@ async fn local_ollama_writes_and_builds_a_fabric_api_mod() {
     )
     .await
     .unwrap();
-    assert!(!p.changes.is_empty(), "the model did not propose code");
+    assert!(
+        !p.changes.is_empty(),
+        "The model proposed no edits to this synthetic {family} fixture: {}",
+        p.reply
+    );
     let revision = {
         let mut desk = lock(&store);
         let d = desk.draft.as_mut().unwrap();
@@ -216,7 +364,9 @@ async fn local_ollama_writes_and_builds_a_fabric_api_mod() {
     let mut desk = lock(&store);
     assert!(desk.review(checked.revision, true).unwrap().built);
     let bytes = desk.draft.as_ref().unwrap().artifact.as_deref().unwrap();
-    java::verify_gradle_artifact(bytes, "lantern_events", &game).unwrap();
+    let imported = java::inspect_jar(bytes).unwrap();
+    assert_eq!(imported.id, "lantern_events");
+    assert_eq!(imported.loader, loader);
     let mut jar = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut found = false;
     for i in 0..jar.len() {
@@ -226,16 +376,12 @@ async fn local_ollama_writes_and_builds_a_fabric_api_mod() {
         }
         let mut code = Vec::new();
         entry.read_to_end(&mut code).unwrap();
-        found |= [
-            b"ServerLifecycleEvents".as_slice(),
-            b"SERVER_STARTED",
-            b"Lantern server ready",
-        ]
-        .iter()
-        .all(|s| code.windows(s.len()).any(|w| w == *s));
+        found |= symbols
+            .iter()
+            .all(|s| code.windows(s.len()).any(|w| w == *s));
     }
     assert!(
         found,
-        "compiled class must reference the real Fabric event and the requested message"
+        "compiled class must call the requested loader API and include the specified message"
     );
 }

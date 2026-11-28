@@ -105,9 +105,15 @@ pub(super) async fn open_input(
     app: AppHandle,
     state: &AppState,
     input: Input,
+    loader: k0t1k_core::content::Loader,
+    minecraft: &str,
+    loader_version: &str,
 ) -> CommandResult<Option<(JavaProject, Option<String>)>> {
     match input {
-        Input::New { id, name } => Ok(Some((java::create_project(&id, &name)?, None))),
+        Input::New { id, name } => Ok(Some((
+            java::create_project_for(loader, &id, &name, minecraft, loader_version)?,
+            None,
+        ))),
         Input::Installed {
             instance_id,
             file_name,

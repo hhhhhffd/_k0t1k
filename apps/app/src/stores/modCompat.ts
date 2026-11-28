@@ -32,6 +32,7 @@ export interface ModCompatPrompt {
   downloading: boolean
   migrationBusy: boolean
   migrationLoader?: LoaderId
+  migrationLoaderVersion: string
   migration: MigrationOption[]
   handledPaths: Set<string>
   message: string | null
@@ -114,7 +115,7 @@ export const useModCompatStore = defineStore('modCompat', () => {
         if (migrationCheck?.answer === answer) migrationCheck.controller.abort()
         resolve(choice)
       }
-      current = { instanceId, mode, paths, minecraftVersion: instance ? minecraftVersionOf(instance) : '?', mods, downloading: false, migrationBusy: false, migrationLoader, migration, handledPaths, message: null, error: null, answer }
+      current = { instanceId, mode, paths, minecraftVersion: instance ? minecraftVersionOf(instance) : '?', mods, downloading: false, migrationBusy: false, migrationLoader, migrationLoaderVersion: loader?.version ?? '', migration, handledPaths, message: null, error: null, answer }
       prompt.value = current
       if (migration.length) void checkMigration()
     })

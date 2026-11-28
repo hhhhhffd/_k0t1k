@@ -80,7 +80,7 @@ function saveDraft() {
 function workshop(fileName: string) {
   if (!loader.value || phase.value === 'target') return
   saveDraft()
-  const target = { instanceId: props.instance.id, targetInstanceId: copy.value?.id, fileName, minecraftVersion: mc.value, loader: loader.value }
+  const target = { instanceId: props.instance.id, targetInstanceId: copy.value?.id, fileName, minecraftVersion: mc.value, loader: loader.value, loaderVersion: loaderVersion.value }
   emit('close'); void openModWorkshop(router, target)
 }
 async function create() {
