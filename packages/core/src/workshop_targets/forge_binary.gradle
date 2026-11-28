@@ -1,0 +1,92 @@
+// Unobfuscated Minecraft already uses the production names. Apply the same client patch as
+// the official Forge installer, verify it, and compile against the actual patched classes.
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+import java.util.zip.ZipFile
+
+plugins { id 'java' }
+version = '1.0.0'
+group = 'workshop'
+java.toolchain.languageVersion = JavaLanguageVersion.of(java_release.toInteger())
+
+def target = new JsonSlurper().parse(file('gradle/forge-target.json'))
+if (target.minecraft != minecraft_version || target.forge != forge_version) {
+    throw new GradleException('Forge metadata does not match the selected Minecraft/Forge version')
+}
+def coordinate = "${minecraft_version}-${forge_version}"
+repositories {
+    exclusiveContent {
+        forRepository {
+            ivy {
+                url = 'https://piston-data.mojang.com/v1/objects/'
+                patternLayout { artifact '[revision]/client.jar' }
+                metadataSources { artifact() }
+            }
+        }
+        filter { includeModule 'workshop.mojang', 'client' }
+    }
+    maven { url = 'https://libraries.minecraft.net/'; metadataSources { artifact() } }
+    maven { url = 'https://maven.minecraftforge.net/'; metadataSources { artifact() } }
+    mavenCentral()
+}
+configurations { forgeInstaller; binaryPatcher; vanillaClient; forgeClasspath }
+
+def patched = layout.buildDirectory.file('forge/forge-client.jar')
+def requireHash = { File input, String algorithm, String expected ->
+    def digest = MessageDigest.getInstance(algorithm)
+    input.withInputStream { stream ->
+        byte[] buffer = new byte[65536]
+        int count
+        while ((count = stream.read(buffer)) != -1) digest.update(buffer, 0, count)
+    }
+    if (digest.digest().encodeHex().toString() != expected) throw new GradleException("${algorithm} mismatch: ${input.name}")
+}
+dependencies {
+    forgeInstaller "net.minecraftforge:forge:${coordinate}:installer@jar"
+    binaryPatcher "net.minecraftforge:binarypatcher:${target.patcher}:fatjar@jar"
+    vanillaClient "workshop.mojang:client:${target.client}@jar"
+    target.libraries.each { add('forgeClasspath', "${it.coordinate}@jar") }
+    compileOnly files(patched)
+    compileOnly files(configurations.forgeClasspath)
+    compileOnly fileTree(dir: 'libs', include: ['*.jar'])
+    compileOnly fileTree(dir: 'mod-libs', include: ['*.jar'])
+}
+def patchMinecraft = tasks.register('patchMinecraft', JavaExec) {
+    inputs.files(configurations.forgeInstaller, configurations.binaryPatcher, configurations.vanillaClient)
+    inputs.file('gradle/forge-target.json')
+    outputs.file(patched)
+    mainClass.set('net.minecraftforge.binarypatcher.ConsoleTool')
+    classpath = configurations.binaryPatcher
+    maxHeapSize = '1024m'
+    doFirst {
+        def installer = configurations.forgeInstaller.singleFile
+        def vanilla = configurations.vanillaClient.singleFile
+        requireHash(installer, 'SHA-256', target.installerSha256)
+        requireHash(configurations.binaryPatcher.singleFile, 'SHA-256', target.patcherSha256)
+        requireHash(vanilla, 'SHA-1', target.client)
+        def output = patched.get().asFile
+        output.parentFile.mkdirs()
+        def patch = new File(temporaryDir, 'client.lzma')
+        new ZipFile(installer).withCloseable { zip ->
+            def entry = zip.getEntry('data/client.lzma')
+            if (!entry || entry.size < 1 || entry.size > 64L * 1024 * 1024) throw new GradleException('Invalid Forge client patch')
+            zip.getInputStream(entry).withCloseable { input -> patch.withOutputStream { it << input } }
+        }
+        args '--clean', vanilla, '--output', output, '--apply', patch, '--data', '--unpatched', '--store', '--marker', '.forge_patched_minecraft'
+    }
+    doLast { requireHash(patched.get().asFile, 'SHA-1', target.patched) }
+}
+tasks.named('compileJava') {
+    dependsOn patchMinecraft
+    doFirst {
+        def expected = target.libraries.collectEntries { [(it.file): it.sha1] }
+        def jars = configurations.forgeClasspath.files
+        if (jars*.name.toSet() != expected.keySet()) throw new GradleException('Incomplete Forge or Minecraft classpath')
+        jars.each { requireHash(it, 'SHA-1', expected[it.name]) }
+    }
+}
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = java_release.toInteger()
+}
+sourceSets.main.resources { srcDir 'src/generated/resources' }

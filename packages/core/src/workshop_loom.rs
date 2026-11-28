@@ -151,7 +151,8 @@ fn version_url(entry: &GameEntry) -> Result<Url> {
     Ok(url)
 }
 
-async fn game_info(client: &reqwest::Client, minecraft: &str) -> Result<Game> {
+/// Original version document verified against Mojang's index; Forge also needs its client and libraries.
+pub(super) async fn game_metadata(client: &reqwest::Client, minecraft: &str) -> Result<Vec<u8>> {
     let manifest: GameIndex =
         json(client, Url::parse(MANIFEST).expect("constant Mojang URL")).await?;
     let entry = manifest
@@ -173,7 +174,11 @@ async fn game_info(client: &reqwest::Client, minecraft: &str) -> Result<Game> {
             actual,
         });
     }
-    let game: Game = serde_json::from_slice(&bytes)?;
+    Ok(bytes)
+}
+
+async fn game_info(client: &reqwest::Client, minecraft: &str) -> Result<Game> {
+    let game: Game = serde_json::from_slice(&game_metadata(client, minecraft).await?)?;
     if game.id != minecraft {
         return Err(fail("Mojang version ID does not match the requested game"));
     }

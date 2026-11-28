@@ -19,28 +19,43 @@ use crate::{Error, Result};
 /// Published multi-architecture digest, not a floating tag. No wrapper from the project is run.
 pub const GRADLE_IMAGE: &str =
     "gradle:9.8.2-jdk25@sha256:e46e15353757ef9c9be0197a243653e88d25ebcd4c3c841057cf839c11fcf898";
+// Forge's Mavenizer uses a Java 8 JDK for its access transformer and side stripper, even
+// on modern Minecraft. Keep it read-only; do not make downloaded cache entries executable.
+const FORGE_JDK8_IMAGE: &str =
+    "eclipse-temurin:8-jdk@sha256:238468a6b1e411e775bf264e639189a938eb0e887f16a2dea027c854c616b4f1";
+const GRADLE8_JDK21_IMAGE: &str =
+    "gradle:8.14.3-jdk21@sha256:21bd311ed01360c189b8870c6b6e988199ff10f72d445d02fb39d3cff9da91d7";
 /// Selected by the loader's verified development kit, never an image name supplied by a project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GradleRuntime {
     Modern,
+    ModernForge,
+    ModernForge21,
     Gradle8Java21,
     Gradle8Java17,
 }
 impl GradleRuntime {
     pub fn image(self) -> &'static str {
         match self {
-            Self::Modern => GRADLE_IMAGE,
-            Self::Gradle8Java21 => {
-                "gradle:8.14.3-jdk21@sha256:21bd311ed01360c189b8870c6b6e988199ff10f72d445d02fb39d3cff9da91d7"
-            }
+            Self::Modern | Self::ModernForge | Self::ModernForge21 => GRADLE_IMAGE,
+            Self::Gradle8Java21 => GRADLE8_JDK21_IMAGE,
             Self::Gradle8Java17 => {
                 "gradle:8.14.3-jdk17@sha256:ce50078d456e497bc86b76d386503e84aa45416d85069ad66bc072bf07566b25"
             }
         }
     }
+    fn extra_jdks(self) -> &'static [(u8, &'static str)] {
+        match self {
+            Self::ModernForge => &[(8, FORGE_JDK8_IMAGE)],
+            Self::ModernForge21 => &[(8, FORGE_JDK8_IMAGE), (21, GRADLE8_JDK21_IMAGE)],
+            _ => &[],
+        }
+    }
     fn cache_file(self) -> &'static str {
         match self {
             Self::Modern => "dependencies.tar",
+            Self::ModernForge => "forge-gradle9.tar",
+            Self::ModernForge21 => "forge-gradle9-java21.tar",
             Self::Gradle8Java21 => "gradle8-jdk21.tar",
             Self::Gradle8Java17 => "gradle8-jdk17.tar",
         }
@@ -171,6 +186,38 @@ impl GradleWorkspace {
         } else {
             "Starting isolated Gradle offline"
         });
+        for &(major, image) in runtime.extra_jdks() {
+            // Docker's --pull handles the main image, not image mounts. Only the explicit
+            // network grant permits fetching this public, digest-pinned helper image.
+            let inspect = docker
+                .call(
+                    &strings(&["image", "inspect", "--format", "{{.Id}}", image]),
+                    Input::None,
+                    Output::Text,
+                    "Find Forge Java tool image",
+                    &mut cancel,
+                    deadline,
+                )
+                .await?;
+            if !inspect.status.success() {
+                if !allow_network {
+                    return Err(fail(format!(
+                        "Forge requires its verified Java {major} tool image. Start local Docker or allow downloading build dependencies for this run.\n{}",
+                        inspect.message()
+                    )));
+                }
+                docker
+                    .checked(
+                        &strings(&["image", "pull", image]),
+                        Input::None,
+                        Output::Text,
+                        "Download Forge Java tool image",
+                        &mut cancel,
+                        deadline,
+                    )
+                    .await?;
+            }
+        }
         let args = sandbox_args(&guard.name, &guard.nonce, runtime, allow_network);
         let result = docker
             .call(
@@ -188,8 +235,13 @@ impl GradleWorkspace {
             } else {
                 "Start a local Docker engine in Linux-container mode. The first build needs explicit permission to download the Gradle image and dependencies."
             };
+            let image_hint = if !runtime.extra_jdks().is_empty() {
+                " ForgeGradle 7 requires read-only image mounts (Docker Engine 28+ with image mounts enabled; stable since 29.7)."
+            } else {
+                ""
+            };
             return Err(fail(format!(
-                "Could not start the isolated Gradle build. {hint}\n{}",
+                "Could not start the isolated Gradle build. {hint}{image_hint}\n{}",
                 result.message()
             )));
         }
@@ -430,7 +482,7 @@ fn strings(args: &[&str]) -> Vec<OsString> {
 fn sandbox_args(name: &str, nonce: &str, runtime: GradleRuntime, online: bool) -> Vec<OsString> {
     // Every filesystem writable by the project has a hard size limit. In particular,
     // override the image's declared Gradle VOLUME so no unbounded anonymous disk is used.
-    strings(&[
+    let mut args = strings(&[
         "run",
         "--detach",
         "--rm",
@@ -472,11 +524,25 @@ fn sandbox_args(name: &str, nonce: &str, runtime: GradleRuntime, online: bool) -
         "GRADLE_USER_HOME=/home/gradle/.gradle",
         "--workdir",
         "/work",
+    ]);
+    for &(major, image) in runtime.extra_jdks() {
+        let home = format!("/opt/workshop/jdk{major}");
+        let mount =
+            format!("type=image,src={image},dst={home},image-subpath=opt/java/openjdk,readonly");
+        args.extend(strings(&[
+            "--mount",
+            &mount,
+            "--env",
+            &format!("JDK{major}={home}"),
+        ]));
+    }
+    args.extend(strings(&[
         "--entrypoint",
         "/usr/bin/sleep",
         runtime.image(),
         "1800",
-    ])
+    ]));
+    args
 }
 
 fn safe_path(path: &str) -> bool {
@@ -992,13 +1058,50 @@ mod tests {
         let mut caches = std::collections::HashSet::new();
         for runtime in [
             GradleRuntime::Modern,
+            GradleRuntime::ModernForge,
+            GradleRuntime::ModernForge21,
             GradleRuntime::Gradle8Java21,
             GradleRuntime::Gradle8Java17,
         ] {
             assert!(caches.insert(runtime.cache_file()));
             let args = sandbox_args("job", "nonce", runtime, false);
-            assert!(args.iter().any(|value| value == runtime.image()));
-            assert!(args.iter().any(|value| value == "--network=none"));
+            for flag in [
+                runtime.image(),
+                "--network=none",
+                "--pull=never",
+                "--read-only",
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges",
+                "--user=1000:1000",
+                "--memory=5g",
+                "--memory-swap=5g",
+                "--cpus=2",
+            ] {
+                assert!(args.iter().any(|value| value == flag));
+            }
+            assert!(!args.iter().filter_map(|a| a.to_str()).any(|a| a == "-v"
+                || a.starts_with("--volume")
+                || a == "--privileged"
+                || a.contains("docker.sock")));
+            let mounts: Vec<_> = args
+                .windows(2)
+                .filter(|a| a[0] == "--mount")
+                .map(|a| a[1].to_str().unwrap())
+                .collect();
+            let jdk8 = format!(
+                "type=image,src={FORGE_JDK8_IMAGE},dst=/opt/workshop/jdk8,image-subpath=opt/java/openjdk,readonly"
+            );
+            let jdk21 = format!(
+                "type=image,src={GRADLE8_JDK21_IMAGE},dst=/opt/workshop/jdk21,image-subpath=opt/java/openjdk,readonly"
+            );
+            match runtime {
+                GradleRuntime::ModernForge => assert_eq!(mounts, [jdk8]),
+                GradleRuntime::ModernForge21 => {
+                    assert_eq!(mounts, [jdk8, jdk21]);
+                    assert!(args.iter().any(|v| v == "JDK21=/opt/workshop/jdk21"));
+                }
+                _ => assert!(mounts.is_empty()),
+            }
         }
     }
 
