@@ -1,6 +1,7 @@
 //! The project belongs to the player. The agent sees a selected snapshot, Gradle builds a disposable
 //! copy, and neither a successful build nor a model response writes into a live instance.
 mod io;
+mod repair;
 mod target;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -90,7 +91,7 @@ impl Draft {
     }
     fn context(&self) -> String {
         serde_json::json!({"minecraft": self.minecraft, "loader": "Fabric", "environment":self.environment,
-            "projectName":self.project.name, "id":self.project.id, "source":self.file_name,
+            "projectName":self.project.name, "id":self.project.id, "entrypoint": self.project.entrypoint, "source":self.file_name,
             "attachedLibraries": self.libraries.keys().collect::<Vec<_>>()}).to_string()
     }
 }
@@ -742,7 +743,9 @@ async fn verify_candidate(
     let mut replies = vec![];
     for attempt in 0..=MAX_REPAIRS {
         job.check()?;
-        match snap.build(&candidate, allow_network, &job).await {
+        // The network permission applies to the submitted candidate, not to later changes
+        // a model may make to an executable Gradle script. Repairs use only the draft cache.
+        match snap.build(&candidate, allow_network && attempt == 0, &job).await {
             Ok(bytes) => {
                 log = None;
                 verified = Some(Arc::new(bytes));
@@ -756,8 +759,16 @@ async fn verify_candidate(
         if attempt == MAX_REPAIRS {
             break;
         }
+        let imports = repair::removed_imports(&snap.files, &candidate, log.as_deref().unwrap_or_default());
+        if !imports.is_empty() {
+            job.stage("Restoring missing type imports from the reviewed sources");
+            candidate.apply(imports)?;
+            continue;
+        }
         job.stage("Preparing a repair from the Gradle diagnostics");
-        let fix=workshop_agent::run(state,destination,model,"Repair the Gradle build using the diagnostics. Preserve functionality, metadata and tests; do not disable checks, remapping or dependencies to fake success.",&context,&history,&candidate,log.as_deref(),job.cancel.clone()).await;
+        let fix = workshop_agent::run(state, destination, model,
+            "Fix the first actionable compiler or build error in the current files. Prefer editing the affected lines. Keep still-used imports, package, entrypoints and the requested behavior. Do not disable checks, remapping or dependencies to fake success.",
+            &context, &history, &candidate, log.as_deref(), job.cancel.clone()).await;
         let fix = match fix {
             Ok(v) => v,
             Err(e) => {

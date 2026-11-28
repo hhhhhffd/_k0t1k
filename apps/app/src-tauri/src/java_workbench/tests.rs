@@ -199,7 +199,16 @@ async fn local_ollama_writes_and_builds_a_fabric_api_mod() {
     let checked = verify_candidate(&state, &store, revision, dest, &model, true)
         .await
         .unwrap();
-    assert!(checked.checked_proposal, "{:?}", checked.diagnostics);
+    assert!(
+        checked.checked_proposal,
+        "Live fixture did not build: {:?}\nProposed Java sources: {:#?}",
+        checked.diagnostics,
+        checked
+            .proposal
+            .iter()
+            .filter(|f| f.path.ends_with(".java"))
+            .collect::<Vec<_>>()
+    );
     assert!(
         !checked.built,
         "an unreviewed build must not be available for install"

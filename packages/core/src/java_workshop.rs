@@ -85,6 +85,10 @@ impl SourceSet {
         Ok(())
     }
 
+    pub fn content(&self, path: &str) -> Option<&str> {
+        self.files.get(path).map(String::as_str)
+    }
+
     pub fn previews(&self) -> Vec<SourcePreview> {
         self.files
             .iter()
