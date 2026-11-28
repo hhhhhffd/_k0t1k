@@ -220,6 +220,19 @@ impl JavaProject {
             return Err(invalid("Incomplete checkpoint source order"));
         }
         project.validate_tree()?;
+        // A reconstructed JAR must retain its original-class and resource checks after restart.
+        // Only an imported Gradle project has an actual build root in its original inputs.
+        let build_root = GRADLE_ROOT_FILES.iter().any(|path| {
+            project.sources.iter().any(|file| file.path == *path)
+                || project.resources.contains_key(*path)
+        });
+        if project.gradle_project != build_root
+            || (build_root && !project.original_bytecode.is_empty())
+        {
+            return Err(invalid(
+                "Checkpoint project format does not match its inputs",
+            ));
+        }
         check_file_tree(project.original_bytecode.keys().map(String::as_str))
             .map_err(|e| invalid(e.to_string()))?;
         if project.bytecode_only != project.needs_sources(&project.sources) {
@@ -325,7 +338,10 @@ mod tests {
             ("assets/testmod/image.png", b"\x89PNG"),
             ("LICENSE", b"MIT"),
         ]);
-        roundtrip(&inspect_jar(&jar).unwrap());
+        let mut imported = inspect_jar(&jar).unwrap();
+        roundtrip(&imported);
+        imported.gradle_project = true;
+        assert!(imported.checkpoint().is_err());
         let gradle = zip(&[
             ("build.gradle", b"plugins {}"),
             ("src/main/resources/fabric.mod.json", descriptor),
