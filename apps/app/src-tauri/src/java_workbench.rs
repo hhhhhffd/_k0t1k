@@ -7,7 +7,7 @@ mod target;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use k0t1k_core::ai::{Message, Role};
 use k0t1k_core::component::MINECRAFT_UID;
@@ -44,6 +44,7 @@ pub struct Desk {
 }
 struct Draft {
     project: Arc<JavaProject>,
+    project_checkpoint: OnceLock<Vec<u8>>,
     workspace: Arc<GradleWorkspace>,
     target: Arc<WorkshopTarget>,
     managed_scaffold: bool,
@@ -325,7 +326,7 @@ impl Drop for Job<'_> {
     }
 }
 #[tauri::command]
-pub fn java_workshop_activate(
+pub async fn java_workshop_activate(
     state: State<'_, AppState>,
     store: Store<'_>,
     session_id: Option<String>,
@@ -428,6 +429,7 @@ fn open_draft(
     let files = target::configure(&sources, project.loader, None, &target, managed_scaffold)?;
     Ok(Draft {
         project: Arc::new(project),
+        project_checkpoint: OnceLock::new(),
         workspace: Arc::new(GradleWorkspace::new()?),
         target: Arc::new(target),
         managed_scaffold,
@@ -742,7 +744,11 @@ pub async fn java_workshop_ask(
     desk.changed()
 }
 #[tauri::command]
-pub fn java_workshop_review(store: Store<'_>, revision: u64, apply: bool) -> CommandResult<View> {
+pub async fn java_workshop_review(
+    store: Store<'_>,
+    revision: u64,
+    apply: bool,
+) -> CommandResult<View> {
     lock(&store).review(revision, apply)
 }
 

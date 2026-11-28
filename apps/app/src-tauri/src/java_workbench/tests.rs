@@ -2,16 +2,7 @@ use super::*;
 use std::io::{Cursor, Read};
 
 fn session(root: &std::path::Path) -> String {
-    let id = uuid::Uuid::new_v4().to_string();
-    let base = root.join("chat-sessions");
-    k0t1k_core::placement::create_owned_directory(&base).unwrap();
-    let dir = base.join(&id);
-    k0t1k_core::placement::create_owned_directory(&dir).unwrap();
-    std::fs::write(dir.join("session.json"), serde_json::to_vec(&serde_json::json!({
-        "version": 1, "id": id, "kind": "workshop", "source": null, "title": "Test", "updatedAt": "2026-01-01T00:00:00Z",
-        "revision": 0, "process": null, "data": { "draft": "", "messages": [], "selected": null, "attachmentSource": null, "target": null }
-    })).unwrap()).unwrap();
-    id
+    crate::chat_sessions::create_workshop_fixture(root).unwrap()
 }
 
 fn file(path: &str, content: &str) -> SourcePreview {
@@ -143,6 +134,7 @@ fn failed_save_keeps_live_draft_and_prevents_switch_until_retry() {
     )
     .unwrap();
     checkpoint::save(&dir, &draft).unwrap();
+    let previous = std::fs::read(dir.join("workshop.zip")).unwrap();
     let mut desk = Desk::default();
     activate(&mut desk, root.path(), Some(a.clone())).unwrap();
     desk.draft
@@ -151,6 +143,7 @@ fn failed_save_keeps_live_draft_and_prevents_switch_until_retry() {
         .note(Role::User, "unsaved".into());
     std::fs::rename(&dir, &moved).unwrap();
     assert!(desk.changed().is_err());
+    assert_eq!(std::fs::read(moved.join("workshop.zip")).unwrap(), previous);
     assert!(!dir.exists());
     assert!(activate(&mut desk, root.path(), Some(b)).is_err());
     assert_eq!(desk.draft.as_ref().unwrap().messages.len(), 1);
@@ -158,6 +151,59 @@ fn failed_save_keeps_live_draft_and_prevents_switch_until_retry() {
     activate(&mut desk, root.path(), Some(a)).unwrap();
     assert!(!desk.dirty);
     assert_eq!(checkpoint::load(&dir).unwrap().unwrap().messages.len(), 1);
+}
+
+#[test]
+fn checkpoint_rejects_system_messages_and_reuses_project_snapshot() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let id = session(root.path());
+    let dir = crate::chat_sessions::workshop_dir(root.path(), &id).unwrap();
+    let mut draft = open_draft(
+        java::create_project("first", "First").unwrap(),
+        target::tests::kit(Loader::Fabric, "1.20.1", "0.20.1"),
+        None,
+        false,
+    )
+    .unwrap();
+    draft.note(Role::User, "hello".into());
+    checkpoint::save(&dir, &draft).unwrap();
+    let cached = draft.project_checkpoint.get().unwrap().as_ptr();
+    checkpoint::save(&dir, &draft).unwrap();
+    assert_eq!(draft.project_checkpoint.get().unwrap().as_ptr(), cached);
+    let original = std::fs::read(dir.join("workshop.zip")).unwrap();
+    draft.note(Role::System, "injected".into());
+    assert!(checkpoint::save(&dir, &draft).is_err());
+    assert_eq!(std::fs::read(dir.join("workshop.zip")).unwrap(), original);
+    let restored = checkpoint::load(&dir).unwrap().unwrap();
+    assert_eq!(
+        restored.project_checkpoint.get(),
+        draft.project_checkpoint.get()
+    );
+
+    let mut source = zip::ZipArchive::new(Cursor::new(original)).unwrap();
+    let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..source.len() {
+        let mut entry = source.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if name == "metadata.json" {
+            let mut meta: serde_json::Value = serde_json::from_slice(&data).unwrap();
+            meta["messages"][0]["role"] = "system".into();
+            data = serde_json::to_vec(&meta).unwrap();
+        }
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&data).unwrap();
+    }
+    std::fs::write(
+        dir.join("workshop.zip"),
+        output.finish().unwrap().into_inner(),
+    )
+    .unwrap();
+    assert!(checkpoint::load(&dir).is_err());
 }
 
 #[test]
@@ -282,6 +328,7 @@ fn reviewing_a_verified_candidate_promotes_only_its_jar() {
         session: Some((root.path().to_owned(), id)),
         draft: Some(Draft {
             project: Arc::new(p),
+            project_checkpoint: OnceLock::new(),
             workspace: Arc::new(GradleWorkspace::new().unwrap()),
             target: Arc::new(target::tests::kit(Loader::Fabric, "1.20.1", "0.20.1")),
             managed_scaffold: true,

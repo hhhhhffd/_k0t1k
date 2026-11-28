@@ -358,6 +358,12 @@ fn create(
     }
     Ok(record.view())
 }
+#[cfg(test)]
+pub(crate) fn create_workshop_fixture(root: &Path) -> CommandResult<String> {
+    Ok(create(root, Kind::Workshop, None, "Test".into())?
+        .summary
+        .id)
+}
 fn load(root: &Path, id: &str) -> CommandResult<Session> {
     let _guard = LOCK
         .lock()

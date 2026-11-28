@@ -117,10 +117,11 @@ fn validate_meta(meta: &Meta, entries: usize) -> CommandResult<()> {
             .is_some_and(|d| d.len() > MAX_DIAGNOSTICS)
         || meta.kit_names.iter().any(|n| !kit_name(n))
         || meta.library_names.iter().any(|n| !library_name(n))
-        || meta
-            .messages
-            .iter()
-            .any(|m| m.attachments.len() > 2 || m.attachments.iter().any(|a| !a.valid_checkpoint()))
+        || meta.messages.iter().any(|m| {
+            !matches!(m.role.as_str(), "user" | "assistant")
+                || m.attachments.len() > 2
+                || m.attachments.iter().any(|a| !a.valid_checkpoint())
+        })
         || entries != 2 + meta.kit_names.len() + meta.library_names.len()
     {
         return Err(invalid("invalid metadata"));
@@ -214,10 +215,18 @@ pub(super) fn save(dir: &Path, draft: &Draft) -> CommandResult<()> {
     if json.len() as u64 > MAX_META {
         return Err(invalid("conversation or source data exceeds limit"));
     }
-    let project = draft.project.checkpoint()?;
-    if project.len() as u64 > MAX_PROJECT {
-        return Err(invalid("original project exceeds limit"));
+    if draft.project_checkpoint.get().is_none() {
+        let bytes = draft.project.checkpoint()?;
+        if bytes.len() as u64 > MAX_PROJECT {
+            return Err(invalid("original project exceeds limit"));
+        }
+        // The project is immutable for the lifetime of a draft; only sources and target change.
+        draft.project_checkpoint.get_or_init(|| bytes);
     }
+    let project = draft
+        .project_checkpoint
+        .get()
+        .expect("checkpoint initialized");
     let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
     {
         let mut zip = zip::ZipWriter::new(tmp.as_file_mut());
@@ -267,7 +276,9 @@ pub(super) fn load(dir: &Path) -> CommandResult<Option<Draft>> {
     }
     let meta: Meta = serde_json::from_slice(&read_entry(&mut zip, "metadata.json", MAX_META)?)?;
     validate_meta(&meta, zip.len())?;
-    let project = JavaProject::from_checkpoint(&read_entry(&mut zip, "project.zip", MAX_PROJECT)?)?;
+    let project_bytes = read_entry(&mut zip, "project.zip", MAX_PROJECT)?;
+    let project = JavaProject::from_checkpoint(&project_bytes)?;
+    let project_checkpoint = OnceLock::from(project_bytes);
     let files = SourceSet::new(meta.files)?;
     apply_to(&files, &meta.changes, &meta.deletes)?;
     let mut messages = Vec::with_capacity(meta.messages.len());
@@ -278,7 +289,6 @@ pub(super) fn load(dir: &Path) -> CommandResult<Option<Draft>> {
         let role = match m.role.as_str() {
             "user" => Role::User,
             "assistant" => Role::Assistant,
-            "system" => Role::System,
             _ => return Err(invalid("invalid message role")),
         };
         messages.push(WorkshopMessage {
@@ -330,6 +340,7 @@ pub(super) fn load(dir: &Path) -> CommandResult<Option<Draft>> {
     };
     Ok(Some(Draft {
         project: Arc::new(project),
+        project_checkpoint,
         workspace: Arc::new(GradleWorkspace::new()?),
         target: Arc::new(target),
         managed_scaffold: meta.managed_scaffold,
