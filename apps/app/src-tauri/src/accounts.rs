@@ -47,6 +47,10 @@ fn client_id() -> CommandResult<&'static str> {
 
 #[tauri::command]
 pub async fn start_microsoft_login(state: State<'_, AppState>) -> CommandResult<DeviceCodeInfo> {
+    let _start = state.microsoft_login_start.lock().await;
+    if state.microsoft_login.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some() {
+        return Err(AppError::new(tr("A Microsoft sign-in is already in progress", "вход через Microsoft уже выполняется")));
+    }
     let client_id = client_id()?;
     let device = microsoft::request_device_code(&state.http, client_id).await?;
     let info = DeviceCodeInfo {
@@ -55,14 +59,7 @@ pub async fn start_microsoft_login(state: State<'_, AppState>) -> CommandResult<
         expires_in: device.expires_in,
     };
     let (cancel, _) = watch::channel(false);
-    let previous = state
-        .microsoft_login
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .replace(MicrosoftLogin { device, cancel });
-    if let Some(previous) = previous {
-        previous.cancel.send_replace(true);
-    }
+    *state.microsoft_login.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(MicrosoftLogin { device, cancel });
     Ok(info)
 }
 
