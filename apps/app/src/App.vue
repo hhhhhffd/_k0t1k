@@ -16,7 +16,7 @@ import TaskBar from './components/TaskBar.vue'
 import ToastHost from './components/ToastHost.vue'
 import { language, t } from './i18n'
 import { useCustomizationStore } from './stores/customization'
-import { useCrashChatStore } from './stores/crashChat'
+import { useChatSessionsStore } from './stores/chatSessions'
 import { useInstancesStore } from './stores/instances'
 import { useLayoutStore } from './stores/layout'
 import { useSettingsStore } from './stores/settings'
@@ -41,8 +41,10 @@ function discussLatestCrash() {
   const crash = instances.crashes[instances.crashes.length - 1]
   if (!crash) return
   const source = crash.archiveId ? `archive:${crash.archiveId}` : `live:${crash.sessionId}`
-  useCrashChatStore().thread(source, instances.byId(crash.instanceId)?.name ?? crash.instanceId)
-  void router.push({ name: 'ai', query: { chat: source } })
+  void tasks.guard(async () => {
+    const session = await useChatSessionsStore().forCrash(source, instances.byId(crash.instanceId)?.name ?? crash.instanceId)
+    await router.push({ name: 'ai', query: { session: session.id } })
+  })
 }
 
 // Persist only the page and its in-app tab/hash, not link queries or forms.

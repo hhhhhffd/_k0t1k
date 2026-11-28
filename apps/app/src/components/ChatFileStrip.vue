@@ -11,9 +11,9 @@ const props = defineProps<{ files: readonly CrashFile[]; busy?: boolean; model?:
 const emit = defineEmits<{ remove: [kind: CrashFileKind] }>()
 const labels = computed(() => chatText[language.value])
 const archiveLabels = computed(() => crashArchiveStrings[language.value])
-const inspection = ref<{ file: CrashFile; sent: boolean } | null>(null)
+const inspection = ref<{ file: CrashFile; sent: boolean | 'archive' } | null>(null)
 const copied = ref<'copied' | 'error' | ''>('')
-function inspect(file: CrashFile, sent = false) { copied.value = ''; inspection.value = { file, sent } }
+function inspect(file: CrashFile, sent: boolean | 'archive' = false) { copied.value = ''; inspection.value = { file, sent } }
 async function copy() {
   if (!inspection.value) return
   try { await navigator.clipboard.writeText(inspection.value.file.text); copied.value = 'copied' }
@@ -33,7 +33,7 @@ defineExpose({ inspect })
     </div>
   </div>
   <ModalDialog v-if="inspection" :title="inspection.file.name" size="lg" @close="inspection = null">
-    <p class="mb-1 text-sm text-muted">{{ inspection.sent ? labels.previewSent : labels.previewNote }}</p>
+    <p class="mb-1 text-sm text-muted">{{ inspection.sent === 'archive' ? labels.previewArchived : inspection.sent ? labels.previewSent : labels.previewNote }}</p>
     <p v-if="!inspection.sent && props.destination" class="mb-2 break-all text-xs text-muted">{{ labels.recipient }}: {{ model }} · {{ destination }}</p>
     <p v-if="exitLabel" class="mb-1 text-xs text-muted">{{ exitLabel }}</p>
     <p v-if="inspection.file.truncated" class="mb-1 text-xs text-warn">{{ labels.truncated }}</p>

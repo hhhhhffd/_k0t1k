@@ -8,7 +8,7 @@ import AiAnswer from './AiAnswer.vue'
 export interface ChatMessage {
   role: 'user' | 'assistant'
   content: string
-  attachments?: readonly { kind: string; name: string }[]
+  attachments?: readonly { kind: string; name: string; previewable?: boolean }[]
 }
 const props = withDefaults(defineProps<{
   messages: readonly ChatMessage[]; busy?: boolean; disabled?: boolean; configured: boolean
@@ -82,7 +82,7 @@ defineExpose({ focus, scrollToEnd })
             <div v-if="m.role === 'assistant'" class="mb-1.5 flex items-center gap-2 text-xs font-semibold text-muted"><Terminal :size="14" class="text-accent" aria-hidden="true" />{{ labels.assistant }}</div>
             <div v-if="m.attachments?.length" class="mb-1.5 flex flex-wrap gap-1.5">
               <template v-for="(file, n) in m.attachments" :key="file.kind + ':' + file.name">
-                <button v-if="inspectable" type="button" class="sent-file" :title="labels.preview" @click="emit('previewAttachment', index, n)"><FileText :size="13" aria-hidden="true" /><span class="truncate">{{ file.name }}</span></button>
+                <button v-if="inspectable && file.previewable !== false" type="button" class="sent-file" :title="labels.preview" @click="emit('previewAttachment', index, n)"><FileText :size="13" aria-hidden="true" /><span class="truncate">{{ file.name }}</span></button>
                 <span v-else class="sent-file"><Paperclip :size="13" aria-hidden="true" /><span class="truncate">{{ file.name }}</span></span>
               </template>
             </div>

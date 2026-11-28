@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import * as api from '../api/commands'
 import { javaWorkshop as desk, type JavaDraft, type JavaInput } from '../api/javaWorkshop'
 import { prepareCrashChat, type CrashChatPreview, type CrashFileKind } from '../api/crashChat'
+import type { SessionData } from '../api/chatSessions'
 import { chatText } from '../i18n/chat'
 import type { AiSettings, LoaderId, LoaderVersion, LocalResource, MinecraftVersion } from '../api/types'
 import { language, t } from '../i18n'
@@ -12,7 +13,7 @@ import { useInstancesStore } from '../stores/instances'
 import { useLayoutStore } from '../stores/layout'
 import { errorMessage, LOADER_LABELS, loaderOf, minecraftVersionOf } from '../utils/format'
 import { useRatscanStore } from '../stores/ratscan'
-import { workshopRequest, type WorkshopRequest } from '../utils/modWorkshop'
+import { workshopRequest as handoff, workshopRequestSession, type WorkshopRequest } from '../utils/modWorkshop'
 import { useChatSessionsStore } from '../stores/chatSessions'
 import ChatFrame from './ChatFrame.vue'
 import ChatFileStrip from './ChatFileStrip.vue'
@@ -21,10 +22,15 @@ import ConfirmDialog from './ConfirmDialog.vue'
 import SelectMenu from './SelectMenu.vue'
 
 const props = defineProps<{ active: boolean; sessionId: string; initialProject: JavaDraft | null }>()
-const emit = defineEmits<{ configure: []; logs: [draft: string, revision: number | null]; busy: [value: boolean]; newSession: [] }>()
+const emit = defineEmits<{ configure: []; logs: [draft: string, revision: number | null]; busy: [value: boolean]; newSession: []; newProject: [input: JavaInput, target: SessionData['target']]; reopen: [] }>()
 const sessions = useChatSessionsStore()
 const sessionId = props.sessionId
-const message = computed({ get: () => sessions.record(sessionId).data.draft, set: draft => sessions.patch(sessionId, { draft }) })
+const workshopRequest = computed({ get: () => workshopRequestSession.value === sessionId ? handoff.value : null, set: value => { if (workshopRequestSession.value === sessionId) handoff.value = value } })
+const pendingMessage = ref(''), nextDraft = ref('')
+const message = computed({
+  get: () => pendingMessage.value ? nextDraft.value : sessions.record(sessionId).data.draft,
+  set: draft => { if (pendingMessage.value) nextDraft.value = draft; sessions.patch(sessionId, { draft }) },
+})
 const strings = computed(() => javaWorkshopText[language.value])
 const instances = useInstancesStore()
 const project = ref<JavaDraft | null>(props.initialProject)
@@ -74,10 +80,9 @@ const busy = ref(false)
 const diagnostics = ref(false)
 const error = ref('')
 const notice = ref('')
-const confirm = ref<'replace' | 'clear' | 'sources' | 'install' | null>(null)
+const confirm = ref<'replace' | 'sources' | 'install' | null>(null)
 const matchingInstall = computed(() => installChoices.value.find(i => i.value === installTarget.value))
 const chat = ref<InstanceType<typeof ChatFrame>>()
-const pendingMessage = ref('')
 const evidence = ref<CrashChatPreview | null>(null)
 const selectedKinds = ref<CrashFileKind[]>([])
 const selectedLogs = computed(() => evidence.value?.files.filter(f => selectedKinds.value.includes(f.kind)) ?? [])
@@ -105,7 +110,7 @@ async function attachCrash(source: string, forRevision: number) {
   } catch (e) { if (request === evidenceRequest) error.value = errorMessage(e) }
   finally { if (request === evidenceRequest) preparingLogs.value = false }
 }
-defineExpose({ attachCrash })
+defineExpose({ attachCrash, openInput })
 const attachmentsOpen = ref(false)
 const targetMenu = ref<HTMLDetailsElement>()
 function dismissTarget(e: PointerEvent | KeyboardEvent) {
@@ -132,11 +137,20 @@ const targets = computed(() => [...new Set([target.value, ...versions.value.filt
 const instanceOptions = computed(() => instances.instances.map(i => ({ value: i.id, label: i.name })))
 const fileOptions = computed(() => [...new Set([sourceFile.value, ...mods.value.map(mod => mod.fileName)].filter(Boolean))].map(value => ({ value, label: value })))
 const canStart = computed(() => api.isTauri && !!target.value && !!loader.value && !!loaderVersion.value && (!catalogRequested.value || (!loadingLoaders.value && !loaderError.value && loaderVersions.value.some(v => v.version === loaderVersion.value))))
-async function openTargetCatalog() {
-  if (!catalogRequested.value) catalogRequested.value = true
-  if (!versions.value.length) {
-    try { versions.value = await api.listMinecraftVersions() } catch (cause) { loaderError.value = errorMessage(cause) }
+const canPrepare = computed(() => api.isTauri && (!catalogRequested.value || canStart.value))
+const catalogError = ref('')
+let versionRequest: Promise<void> | undefined
+function loadGameVersions() {
+  if (!versionRequest && !versions.value.length) {
+    versionRequest = api.listMinecraftVersions().then(rows => { versions.value = rows }).finally(() => { versionRequest = undefined })
   }
+  return versionRequest
+}
+function recommendedGame() { return (versions.value.find(v => v.recommended) ?? versions.value.find(v => v.type === 'release'))?.version ?? '' }
+async function openTargetCatalog() {
+  catalogRequested.value = true; catalogError.value = ''
+  try { await loadGameVersions(); if (!target.value) target.value = recommendedGame() }
+  catch (cause) { catalogError.value = errorMessage(cause) }
 }
 watch([target, loader, loaderVersion, loaderVersions], () => {
   if (target.value && loader.value && loaderVersion.value && loaderVersions.value.some(v => v.version === loaderVersion.value))
@@ -240,28 +254,42 @@ async function validateTarget() {
     if (!canStart.value) throw new Error(loaderError.value || strings.value.chooseLoaderVersion)
     return
   }
-  const mc = target.value, family = loader.value, version = loaderVersion.value
-  if (!mc || !family || !version) throw new Error(strings.value.chooseLoaderVersion)
-  const found = await api.listLoaderVersions(mc, family)
-  if (!found.some(item => item.version === version)) throw new Error(strings.value.chooseLoaderVersion)
-  sessions.patch(sessionId, { target: { minecraft: mc, loader: family, loaderVersion: version } })
+  // An explicit Send/Attach may need a default kit. Merely opening a saved session never does.
+  if (!target.value) { await loadGameVersions(); target.value = recommendedGame() }
+  const mc = target.value, family = loader.value ?? 'fabric'
+  if (!mc) throw new Error(strings.value.noLoaderVersions)
+  loader.value = family
+  if (!loaderVersion.value) {
+    const found = await api.listLoaderVersions(mc, family)
+    loaderVersion.value = (found.find(v => v.recommended) ?? found[0])?.version ?? ''
+    if (!loaderVersion.value) throw new Error(strings.value.noLoaderVersions)
+  }
+  // The native resolver validates the exact release, including an existing instance's target.
+  sessions.patch(sessionId, { target: { minecraft: mc, loader: family, loaderVersion: loaderVersion.value } })
 }
 function attach(input: JavaInput) {
-  if (!canStart.value) return
+  if (!canPrepare.value) return
   pendingInput.value = input
   if (project.value) confirm.value = 'replace'
   else void startAttachment()
 }
+async function openInput(input: JavaInput) { pendingInput.value = input; await startAttachment() }
 async function startAttachment() {
   const input = pendingInput.value
   confirm.value = null
   if (!input) return
+  if (project.value) {
+    pendingInput.value = null
+    emit('newProject', input, target.value && loader.value && loaderVersion.value ? { minecraft: target.value, loader: loader.value, loaderVersion: loaderVersion.value } : null)
+    return
+  }
   await run(async () => {
     try {
       await validateTarget()
       const result = await desk.start(project.value?.revision ?? null, target.value, input, loader.value!, loaderVersion.value, sessionId)
       if (!result) { standalone(); return }
       resetLogs(); project.value = result; diagnostics.value = false; workshopRequest.value = null
+      if (result.imported) sessions.patch(sessionId, {}, result.fileName || result.name)
       selectedPath.value = ''; fileFilter.value = ''; allowNetwork.value = false
       if (!message.value.trim() && result.imported) message.value = language.value === 'ru'
         ? `Перенеси ${result.name} на Minecraft ${result.minecraft}, сохранив его поведение.`
@@ -277,12 +305,14 @@ function sources() {
 function ask() {
   const cfg = ai.value, draft = message.value
   const prompt = draft.trim() || (selectedLogs.value.length ? chatText[language.value].crashQuestion : '')
-  if (busy.value || preparingLogs.value || !cfg?.configured || !prompt || (!project.value && !canStart.value) || workshopRequest.value || pendingInput.value || targetMismatch.value || hasProposal.value || project.value?.needsSources) return
+  if (busy.value || preparingLogs.value || !cfg?.configured || !prompt || (!project.value && !canPrepare.value) || workshopRequest.value || pendingInput.value || targetMismatch.value || hasProposal.value || project.value?.needsSources) return
   const crash = evidence.value && selectedLogs.value.length ? { source: evidence.value.source, files: selectedLogs.value } : undefined
-  pendingMessage.value = prompt; message.value = ''
+  nextDraft.value = ''; pendingMessage.value = prompt
   void run(async () => {
     let sent = false
     try {
+      if (!sessions.record(sessionId).data.draft) sessions.patch(sessionId, { draft: prompt })
+      await sessions.flush(sessionId)
       let current = project.value
       if (!current) {
         await validateTarget()
@@ -294,7 +324,7 @@ function ask() {
       project.value = await desk.ask(current.revision, cfg.destination, cfg.model, prompt, diagnostics.value, crash)
       diagnostics.value = false
       sent = true
-      sessions.patch(sessionId, {}, prompt)
+      sessions.patch(sessionId, { draft: nextDraft.value }, prompt)
       await sessions.flush(sessionId)
     } catch (e) {
       if (!sent && !message.value) message.value = draft || prompt
@@ -330,12 +360,11 @@ function addLibrary(modDependency: boolean) { void run(async () => { const next 
 function exportProject() { void run(async () => { if (await desk.exportProject(project.value!.revision)) notice.value = strings.value.savedProject }) }
 function cancelOperation() { void desk.cancel().catch(cause => { error.value = errorMessage(cause) }) }
 function saveJar() { void run(async () => { if (await desk.export(project.value!.revision)) notice.value = strings.value.saved }) }
-function clear() { confirm.value = null; emit('newSession') }
 </script>
 
 <template>
   <section class="flex min-h-0 min-w-0 flex-1 flex-col" :aria-label="strings.title">
-    <ChatFrame ref="chat" v-model="message" :busy="busy" :cancellable="!initializing" :disabled="preparingLogs || (!project && !canStart) || !!workshopRequest || !!pendingInput || hasProposal || !!project?.needsSources || targetMismatch" :allow-empty="!!selectedLogs.length" :configured="!!ai?.configured" :model="ai?.model" :destination="ai?.destination" :placeholder="strings.example" :status="pendingMessage ? chatText[language].pending : progress || strings.loading" :show-empty="!project" :messages="chatMessages" @send="ask" @configure="emit('configure')" @stop="cancelOperation" @logs="emit('logs', message, project?.revision ?? null)">
+    <ChatFrame ref="chat" v-model="message" :busy="busy" :cancellable="!initializing" :disabled="preparingLogs || (!project && !canPrepare) || !!workshopRequest || !!pendingInput || hasProposal || !!project?.needsSources || targetMismatch" :allow-empty="!!selectedLogs.length" :configured="!!ai?.configured" :model="ai?.model" :destination="ai?.destination" :placeholder="strings.example" :status="pendingMessage ? chatText[language].pending : progress || strings.loading" :show-empty="!project" :messages="chatMessages" @send="ask" @configure="emit('configure')" @stop="cancelOperation" @logs="emit('logs', message, project?.revision ?? null)">
       <template #empty><MessagesSquare :size="30" class="mx-auto mb-3 text-accent" aria-hidden="true" /><h2 class="text-xl font-semibold">{{ project?.fileName || project?.name || strings.greeting }}</h2><p class="mt-1.5 text-sm text-muted">{{ strings.empty }}</p></template>
       <template #top>
         <div v-if="project" class="mx-auto flex w-full max-w-[54rem] min-w-0 items-center gap-2 px-4 py-2 text-sm text-muted sm:px-8"><FileCode2 :size="15" class="shrink-0" /><span class="truncate">{{ project.fileName || project.name }}</span><span class="truncate">· {{ LOADER_LABELS[project.loader] }} {{ project.loaderVersion }} · {{ project.minecraft }}</span></div>
@@ -347,8 +376,8 @@ function clear() { confirm.value = null; emit('newSession') }
       </template>
       <template #tools="{ close }">
         <ChatFileChoices :files="evidence?.files ?? []" :selected="selectedKinds" :busy="busy" @toggle="kind => { toggleLog(kind); close() }" />
-        <button type="button" class="tool w-full" :disabled="busy || !canStart" @click="close(); attach({ kind: 'pickJar' })"><Package :size="15" aria-hidden="true" />{{ strings.attachJar }}</button>
-        <button type="button" class="tool w-full" :disabled="busy || !canStart" @click="close(); attach({ kind: 'pickProject' })"><FolderOpen :size="15" aria-hidden="true" />{{ strings.projectFolder }}</button>
+        <button type="button" class="tool w-full" :disabled="busy || !canPrepare" @click="close(); attach({ kind: 'pickJar' })"><Package :size="15" aria-hidden="true" />{{ strings.attachJar }}</button>
+        <button type="button" class="tool w-full" :disabled="busy || !canPrepare" @click="close(); attach({ kind: 'pickProject' })"><FolderOpen :size="15" aria-hidden="true" />{{ strings.projectFolder }}</button>
         <button type="button" class="tool w-full" :disabled="busy" @click="close(); attachmentsOpen = !attachmentsOpen"><FileCode2 :size="15" aria-hidden="true" />{{ strings.instance }}</button>
         <button type="button" v-if="project" class="tool w-full" :disabled="busy" @click="close(); addLibrary(false)">{{ strings.library }}</button>
         <button type="button" v-if="project" class="tool w-full" :disabled="busy" @click="close(); addLibrary(true)">{{ strings.modLibrary }}</button>
@@ -357,7 +386,7 @@ function clear() { confirm.value = null; emit('newSession') }
         <details ref="targetMenu" class="relative min-w-0" @toggle="targetMenu?.open && openTargetCatalog()">
           <summary class="btn max-w-56 cursor-pointer text-xs"><span class="truncate">{{ target || strings.target }} · {{ loader ? LOADER_LABELS[loader] : strings.loader }} {{ loaderVersion }}</span><ChevronDown :size="14" class="shrink-0" /></summary>
           <div class="absolute bottom-full start-0 z-20 mb-2 flex w-64 max-w-[80vw] flex-col gap-2 rounded-lg border border-line bg-raised p-3 shadow-lg">
-            <div v-if="loaderError" role="alert">{{ loaderError }} <button type="button" class="btn" @click="loaderRetry++; openTargetCatalog()">{{ t.gallery.retry }}</button></div>
+            <div v-if="loaderError || catalogError" role="alert" class="break-words text-sm text-danger">{{ catalogError || loaderError }} <button type="button" class="btn" @click="loaderRetry++; openTargetCatalog()">{{ t.gallery.retry }}</button></div>
             <label class="flex flex-col gap-1"><span class="label">{{ strings.target }}</span><SelectMenu :model-value="target" :options="targets" searchable :aria-label="strings.target" :disabled="busy || hasProposal" @update:model-value="chooseTarget($event, loader, '')" /></label>
             <label class="flex flex-col gap-1"><span class="label">{{ strings.loader }}</span><SelectMenu :model-value="loader ?? ''" :options="loaderOptions" :placeholder="strings.chooseLoader" :aria-label="strings.loader" :disabled="busy || hasProposal" @update:model-value="chooseTarget(target, $event as LoaderId, '')" /></label>
             <label class="flex flex-col gap-1"><span class="label">{{ strings.loaderVersion }}</span><SelectMenu :model-value="loaderVersion" :options="loaderVersionOptions" searchable :placeholder="strings.loaderVersion" :aria-label="strings.loaderVersion" :disabled="busy || hasProposal || loadingLoaders || !loaderVersions.length" @update:model-value="chooseTarget(target, loader, $event)" /></label>
@@ -368,7 +397,7 @@ function clear() { confirm.value = null; emit('newSession') }
       <template #activity>
         <div v-if="attachmentsOpen" class="flex flex-wrap items-end gap-2 rounded-lg border border-line p-3">
           <label class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.instance }}</span><SelectMenu :model-value="sourceInstance" :options="instanceOptions" :disabled="busy" :aria-label="strings.instance" :placeholder="strings.instance" @update:model-value="changeInstance" /></label>
-          <label v-if="sourceInstance && !external" class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.choose }}</span><SelectMenu :model-value="sourceFile" :options="fileOptions" searchable :disabled="busy || !canStart" :placeholder="strings.choose" :aria-label="strings.choose" @update:model-value="sourceFile = $event; attachmentsOpen = false; attach({ kind: 'installed', instanceId: sourceInstance, fileName: $event })" /></label>
+          <label v-if="sourceInstance && !external" class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.choose }}</span><SelectMenu :model-value="sourceFile" :options="fileOptions" searchable :disabled="busy || !canPrepare" :placeholder="strings.choose" :aria-label="strings.choose" @update:model-value="sourceFile = $event; attachmentsOpen = false; attach({ kind: 'installed', instanceId: sourceInstance, fileName: $event })" /></label>
           <button type="button" class="btn btn-ghost" @click="attachmentsOpen = false">{{ strings.dismiss }}</button>
         </div>
         <button type="button" v-if="workshopRequest" class="btn btn-ghost" :disabled="busy" @click="standalone">{{ strings.cancelSource }}</button>
@@ -407,10 +436,10 @@ function clear() { confirm.value = null; emit('newSession') }
           <button type="button" class="btn" :disabled="busy || targetMismatch || !matchingInstall" @click="confirm = 'install'">{{ strings.install }}</button>
         </div>
             <button type="button" class="btn btn-ghost" :disabled="busy || hasProposal || targetMismatch || project.needsSources" @click="exportProject">{{ strings.exportProject }}</button>
-            <button type="button" class="btn btn-ghost" :disabled="busy" @click="confirm = 'clear'">{{ strings.close }}</button>
+            <button type="button" class="btn btn-ghost" :disabled="busy" @click="emit('newSession')">{{ strings.close }}</button>
           </details>
         </div>
-        <p v-if="error" role="alert" class="selectable break-words text-danger">{{ error }}</p><p v-if="notice" role="status" class="text-ok">{{ notice }}</p>
+        <p v-if="error" role="alert" class="selectable break-words text-danger">{{ error }} <button v-if="project" type="button" class="btn" :disabled="busy" @click="emit('reopen')">{{ chatText[language].reopenSession }}</button></p><p v-if="notice" role="status" class="text-ok">{{ notice }}</p>
       </template>
       <template #hint>
         <p v-if="preparingLogs" role="status" class="mb-1.5 text-xs text-muted">{{ chatText[language].loadingFiles }}</p>
@@ -422,6 +451,6 @@ function clear() { confirm.value = null; emit('newSession') }
       </template>
     </ChatFrame>
     <ConfirmDialog v-if="confirm === 'install'" :title="`${strings.installTo}: ${matchingInstall?.label}`" :text="strings.installHint" :confirm-label="strings.install" @close="confirm = null" @confirm="install" />
-    <ConfirmDialog v-else-if="confirm" :title="confirm === 'sources' ? strings.attach : confirm === 'clear' ? strings.close : strings.replace" :text="confirm === 'sources' ? strings.attachHint : strings.replaceHint" :confirm-label="confirm === 'sources' ? strings.attach : confirm === 'clear' ? strings.close : strings.replaceAction" @close="cancelPrompt" @confirm="confirm === 'sources' ? sources() : confirm === 'clear' ? clear() : startAttachment()" />
+    <ConfirmDialog v-else-if="confirm" :title="confirm === 'sources' ? strings.attach : strings.replace" :text="confirm === 'sources' ? strings.attachHint : strings.replaceHint" :confirm-label="confirm === 'sources' ? strings.attach : strings.replaceAction" @close="cancelPrompt" @confirm="confirm === 'sources' ? sources() : startAttachment()" />
   </section>
 </template>

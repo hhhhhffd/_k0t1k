@@ -1,5 +1,12 @@
 export const chatText = {
   ru: {
+    history: 'История чатов', newChat: 'Новый чат', reopenSession: 'Открыть сессию заново', findChat: 'Найти чат', emptyHistory: 'Пока нет сохранённых чатов.', noMatches: 'Чаты не найдены.',
+    actions: 'Действия с чатом', rename: 'Переименовать', name: 'Название чата', deleteChat: 'Удалить чат',
+    deleteWarning: 'Переписка и рабочая копия проекта этого чата будут удалены с устройства. Исходный мод, архив вылетов и остальные чаты останутся.',
+    freshCrash: 'Новый чат об этом вылете', mods: 'Моды', diagnosis: 'Вылет', saveFailed: 'Чат не сохранён', retrySave: 'Повторить сохранение',
+    saving: 'Сохранение…', loadingSession: 'Открываем чат…', listWarning: 'Не все записи истории удалось прочитать.',
+    finishJob: 'Дождитесь завершения операции или остановите её в чате.', missingSession: 'Этого чата нет в истории. Выберите другой или создайте новый.',
+    pastLive: 'Переписка сохранена. Журнал прошлого запуска больше недоступен; можно продолжить без вложений.', previewArchived: 'Текущий текст вложения из локального архива вылетов.',
     conversation: 'Диалог', you: 'Вы', assistant: 'Нейросеть', send: 'Отправить', stop: 'Остановить',
     message: 'Сообщение', attach: 'Добавить вложение', crashFiles: 'Логи вылета…', chooseModel: 'Настроить модель',
     pending: 'Готовит ответ…', lineBreak: 'Enter — отправить, Shift+Enter — новая строка',
@@ -18,6 +25,13 @@ export const chatText = {
     openCrash: 'Открыть в чате', gameLogs: 'Открыть журнал игры', waitingArchive: 'Выберите запуск, чтобы открыть его файлы в чате.',
   },
   en: {
+    history: 'Chat history', newChat: 'New chat', reopenSession: 'Reopen session', findChat: 'Find a chat', emptyHistory: 'No saved chats yet.', noMatches: 'No matching chats.',
+    actions: 'Chat actions', rename: 'Rename', name: 'Chat name', deleteChat: 'Delete chat',
+    deleteWarning: 'This conversation and its working project copy will be removed from this device. The original mod, crash archive, and other chats will stay.',
+    freshCrash: 'New chat about this crash', mods: 'Mods', diagnosis: 'Crash', saveFailed: 'Chat not saved', retrySave: 'Retry saving',
+    saving: 'Saving…', loadingSession: 'Opening chat…', listWarning: 'Some history entries could not be read.',
+    finishJob: 'Wait for the operation to finish or stop it in the chat.', missingSession: 'This chat is not in your history. Choose another chat or start a new one.',
+    pastLive: 'The conversation was saved. The previous run’s live log is no longer available; you can continue without attachments.', previewArchived: 'Current attachment text from the local crash archive.',
     conversation: 'Conversation', you: 'You', assistant: 'Assistant', send: 'Send', stop: 'Stop',
     message: 'Message', attach: 'Add attachment', crashFiles: 'Crash logs…', chooseModel: 'Set up model',
     pending: 'Preparing a reply…', lineBreak: 'Enter to send, Shift+Enter for a new line',
