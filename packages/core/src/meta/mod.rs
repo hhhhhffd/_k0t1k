@@ -24,7 +24,7 @@ pub use types::{
     VersionFile, VersionList,
 };
 
-/// Per-request limit for files outside Prism meta, so a dead host cannot stall a launch.
+/// Per-request limit so a dead metadata host cannot stall a launch.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 const META_URL: &str = "https://meta.prismlauncher.org/v1/";
@@ -91,12 +91,34 @@ async fn read_cached(path: &Path) -> Result<Option<Vec<u8>>> {
 }
 
 async fn write_cached(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await.at(parent)?;
-    }
-    let tmp = path.with_extension("part");
-    tokio::fs::write(&tmp, bytes).await.at(&tmp)?;
-    tokio::fs::rename(&tmp, path).await.at(path)
+    let path = path.to_owned();
+    let bytes = bytes.to_vec();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent).at(parent)?;
+        let tmp = parent.join(format!(".meta-{}.part", uuid::Uuid::new_v4()));
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp).at(&tmp)?;
+        // The guard also runs if writing or renaming fails, including after task cancellation.
+        struct TempFile(PathBuf);
+        impl Drop for TempFile {
+            fn drop(&mut self) {
+                if let Err(error) = std::fs::remove_file(&self.0)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(path = %self.0.display(), %error, "failed to remove temporary meta cache file");
+                }
+            }
+        }
+        let guard = TempFile(tmp);
+        let written = file.write_all(&bytes);
+        drop(file);
+        written.at(&guard.0)?;
+        std::fs::rename(&guard.0, &path).at(&path)
+    })
+    .await
+    .map_err(|error| Error::Other(format!("meta cache write task failed: {error}")))?
 }
 
 impl MetaClient {
@@ -111,7 +133,7 @@ impl MetaClient {
 
     async fn download(&self, url: &str) -> Result<Vec<u8>> {
         let http = |source| Error::Http { url: url.to_owned(), source };
-        let response = self.http.get(url).send().await.map_err(http)?;
+        let response = self.http.get(url).timeout(REQUEST_TIMEOUT).send().await.map_err(http)?;
         let bytes = response.error_for_status().map_err(http)?.bytes().await.map_err(http)?;
         Ok(bytes.to_vec())
     }
@@ -309,6 +331,81 @@ mod tests {
         let list = format!(r#"{{"uid":"{uid}","versions":[{}]}}"#, entries.join(","));
         write_cached(&paths.meta_dir().join(uid).join("index.json"), list.as_bytes()).await.unwrap();
         (root, MetaClient::new(&paths, true))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_cache_writes_and_reads_are_atomic() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("meta/index.json");
+        let values: Vec<Vec<u8>> =
+            (0..16).map(|i| format!("{{\"writer\":{i},\"padding\":\"{}\"}}", "x".repeat(8192)).into_bytes()).collect();
+        write_cached(&path, &values[0]).await.unwrap();
+        let mut tasks = Vec::new();
+        for value in &values {
+            let path = path.clone();
+            let value = value.clone();
+            tasks.push(tokio::spawn(async move {
+                for _ in 0..20 {
+                    write_cached(&path, &value).await.unwrap();
+                }
+            }));
+        }
+        let reader_path = path.clone();
+        let expected = values.clone();
+        let reader = tokio::spawn(async move {
+            for _ in 0..500 {
+                let bytes = read_cached(&reader_path).await.unwrap().unwrap();
+                assert!(expected.contains(&bytes));
+            }
+        });
+        for task in tasks {
+            task.await.unwrap();
+        }
+        reader.await.unwrap();
+        assert!(values.contains(&read_cached(&path).await.unwrap().unwrap()));
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn failed_cache_replacement_is_reported_and_temporary_file_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("index.json");
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_cached(&path, b"{}").await.is_err());
+        assert!(path.is_dir());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+    }
+
+    #[tokio::test]
+    async fn unreachable_server_reports_cold_cache_and_rejects_corrupt_fallback() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = reqwest::Proxy::all(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                stream.read(&mut request).await.unwrap();
+                stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+            }
+        });
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::new(root.path());
+        let http = reqwest::Client::builder().proxy(proxy).build().unwrap();
+        let client = MetaClient::with_http(&paths, false, http);
+        assert!(matches!(client.package_index().await, Err(Error::Http { .. })));
+        write_cached(&paths.meta_dir().join("index.json"), b"not json").await.unwrap();
+        assert!(client.package_index().await.is_err());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn corrupt_offline_cache_is_not_accepted() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = Paths::new(root.path());
+        write_cached(&paths.meta_dir().join("index.json"), b"not json").await.unwrap();
+        assert!(MetaClient::new(&paths, true).package_index().await.is_err());
     }
 
     #[tokio::test]
