@@ -70,7 +70,6 @@ export const ru: Dictionary = {
     msEnterCode: 'Введите этот код на странице Microsoft и подтвердите вход:',
     msWaiting: 'Ожидаем подтверждения…',
     msCancel: 'Отменить вход',
-    msConfirmCancel: 'Подтвердить отмену',
     msCancelling: 'Отменяем вход…',
     msRetry: 'Попробовать снова',
     msSteps: {

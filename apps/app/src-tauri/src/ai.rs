@@ -276,6 +276,17 @@ impl AiState {
             .or(self.key.as_deref())
     }
 
+    pub(crate) fn openai_login_pending(&self) -> bool {
+        self.openai_cancel.as_ref().is_some_and(|cancel| cancel.receiver_count() != 0)
+    }
+
+    pub(crate) fn require_no_login(&self) -> CommandResult<()> {
+        if self.openai_login_pending() {
+            return Err(AppError::new(k0t1k_core::i18n::tr("Finish or explicitly cancel sign-in first", "Дождитесь входа или нажмите «Отменить вход»")));
+        }
+        Ok(())
+    }
+
     pub(crate) fn cancel_openai_login(&mut self) {
         self.openai_generation = self.openai_generation.wrapping_add(1);
         if let Some(cancel) = self.openai_cancel.take() {
@@ -388,7 +399,7 @@ pub fn save_ai_settings(
         return Err(invalid("Invalid API key"));
     }
     let mut ai = state.ai.lock().unwrap_or_else(|e| e.into_inner());
-    ai.cancel_openai_login();
+    ai.require_no_login()?;
     if api_key.as_ref().is_some_and(|key| !key.is_empty())
         && ai_openai::trusted_endpoint(settings.provider, &settings.endpoint)
     {

@@ -32,6 +32,8 @@ fn already_running() -> AppError {
 }
 
 impl ElybyFlow {
+    pub(crate) fn is_active(&self) -> bool { self.pending.is_some() }
+
     pub(super) fn reserve(&mut self) -> CommandResult<u64> {
         if self.pending.is_some() {
             return Err(already_running());

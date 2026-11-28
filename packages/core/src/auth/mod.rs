@@ -189,24 +189,26 @@ pub async fn complete_microsoft_login(
     device: &DeviceCode,
     on_stage: &(dyn Fn(LoginStage) + Sync),
 ) -> Result<Account> {
-    let result = async {
-        on_stage(LoginStage::Waiting);
-        let started = Instant::now();
-        let tokens = microsoft::poll_token(http, client_id, device).await?;
-        tracing::info!("Microsoft sign-in: code confirmed after {} s", started.elapsed().as_secs());
-        on_stage(LoginStage::Microsoft);
-        let secrets = microsoft::secrets_from_tokens(http, tokens, None, on_stage).await?;
-        save_account(paths, secrets)
-    }
-    .await;
-    match &result {
-        Ok(_) => {
-            on_stage(LoginStage::Done);
-            tracing::info!("Microsoft sign-in finished");
-        }
-        Err(error) => tracing::warn!("Microsoft sign-in failed: {error}"),
-    }
-    result
+    let secrets = authenticate_microsoft(http, client_id, device, on_stage).await?;
+    let account = save_account(paths, secrets)?;
+    on_stage(LoginStage::Done);
+    Ok(account)
+}
+
+/// Authenticate without modifying the user's account store. A cancellable caller can then
+/// serialize the final save with its own cancellation decision.
+pub async fn authenticate_microsoft(
+    http: &reqwest::Client,
+    client_id: &str,
+    device: &DeviceCode,
+    on_stage: &(dyn Fn(LoginStage) + Sync),
+) -> Result<Secrets> {
+    on_stage(LoginStage::Waiting);
+    let started = Instant::now();
+    let tokens = microsoft::poll_token(http, client_id, device).await?;
+    tracing::info!("Microsoft sign-in: code confirmed after {} s", started.elapsed().as_secs());
+    on_stage(LoginStage::Microsoft);
+    microsoft::secrets_from_tokens(http, tokens, None, on_stage).await
 }
 
 /// Result of [`elyby_login`].

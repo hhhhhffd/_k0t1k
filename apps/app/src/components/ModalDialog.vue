@@ -4,7 +4,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { t } from '../i18n'
 
 /** Widths grow with the window; `large` fills most of it. */
-const props = withDefaults(defineProps<{ title: string; size?: 'sm' | 'md' | 'lg'; large?: boolean; compact?: boolean; preventDismiss?: boolean; preventClose?: boolean; exclusive?: boolean }>(), { size: 'md' })
+const props = withDefaults(defineProps<{ title: string; size?: 'sm' | 'md' | 'lg'; large?: boolean; compact?: boolean; exclusive?: boolean }>(), { size: 'md' })
 const emit = defineEmits<{ close: [] }>()
 const dialog = ref<HTMLElement>()
 
@@ -23,16 +23,20 @@ function onKey(e: KeyboardEvent) {
       e.preventDefault()
       ;(e.shiftKey ? items[items.length - 1] : items[0])?.focus()
     }
-  } else if (e.key === 'Escape' && !props.preventDismiss) emit('close')
+  } else if (e.key === 'Escape') emit('close')
+}
+function focusDialog() {
+  // A held Enter from the opener must not activate the only currently available button: Cancel.
+  ;(dialog.value?.querySelector<HTMLElement>('input:not(:disabled)') ?? dialog.value)?.focus()
 }
 function onFocus(e: FocusEvent) {
-  if (props.exclusive && dialog.value && !dialog.value.contains(e.target as Node)) (focusable()[0] ?? dialog.value).focus()
+  if (props.exclusive && dialog.value && !dialog.value.contains(e.target as Node)) focusDialog()
 }
 onMounted(() => {
   window.addEventListener('keydown', onKey, props.exclusive)
   if (props.exclusive) {
     document.addEventListener('focusin', onFocus)
-    void nextTick(() => (focusable()[0] ?? dialog.value)?.focus())
+    void nextTick(focusDialog)
   }
 })
 onBeforeUnmount(() => {
@@ -43,7 +47,7 @@ onBeforeUnmount(() => {
 
 <template>
   <Teleport to="body">
-    <div class="anim-fade fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm" @mousedown.self="!preventDismiss && !exclusive && emit('close')">
+    <div class="anim-fade fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm" @mousedown.self="!exclusive && emit('close')">
       <div
         ref="dialog"
         tabindex="-1"
@@ -55,7 +59,7 @@ onBeforeUnmount(() => {
       >
         <header class="flex items-center justify-between border-b border-line px-4 py-3">
           <h2 class="text-[15px] font-semibold">{{ title }}</h2>
-          <button v-if="!exclusive" class="btn btn-ghost btn-icon" :aria-label="t.common.closeLabel" :disabled="preventClose" @click="emit('close')"><X :size="16" /></button>
+          <button v-if="!exclusive" class="btn btn-ghost btn-icon" :aria-label="t.common.closeLabel" @click="emit('close')"><X :size="16" /></button>
         </header>
         <div class="min-h-0 flex-1" :class="large ? 'flex flex-col' : 'overflow-y-auto p-4'"><slot /></div>
         <footer v-if="$slots.footer" class="flex flex-wrap justify-end gap-2 border-t border-line px-4 py-3"><slot name="footer" /></footer>

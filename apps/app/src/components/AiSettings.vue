@@ -148,7 +148,7 @@ onBeforeUnmount(() => { alive = false; ++listRevision })
     <template v-else-if="saved">
       <div v-if="method === 'chatgpt'" class="account-row">
         <div class="min-w-0"><strong>{{ saved.openaiConnected ? t.aiSetup.usingPlan : t.aiSetup.continueTitle }}</strong><p>{{ saved.openaiConnected ? t.aiSetup.remembered : t.aiSetup.planHint }}</p><button v-if="saved.openaiConnected" class="text-accent underline" @click="visit('https://chatgpt.com/settings/usage')">{{ t.aiSetup.usage }}</button></div>
-        <button v-if="waiting" class="btn" @click="cancel">{{ t.common.cancel }}</button>
+        <button v-if="waiting" class="btn" @click="cancel">{{ t.account.msCancel }}</button>
         <button v-else-if="saved.openaiConnected" class="btn btn-ghost" :disabled="locked" @click="confirmExit = true">{{ t.aiAccount.disconnect }}</button>
         <button v-else class="btn btn-primary" :disabled="locked || changedConnection" @click="login">{{ t.aiAccount.openaiSignIn }}</button>
       </div>

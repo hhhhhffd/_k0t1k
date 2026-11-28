@@ -69,7 +69,6 @@ export const en = {
     msEnterCode: 'Enter this code on the Microsoft page and confirm the sign-in:',
     msWaiting: 'Waiting for confirmation…',
     msCancel: 'Cancel sign-in',
-    msConfirmCancel: 'Confirm cancellation',
     msCancelling: 'Cancelling sign-in…',
     msRetry: 'Try again',
     msSteps: {

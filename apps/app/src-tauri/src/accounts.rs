@@ -2,7 +2,7 @@
 //!
 //! A Microsoft sign-in takes two commands so the UI can show the code at once: `start_microsoft_login`
 //! returns it, `finish_microsoft_login` waits until the user has entered it. `cancel_microsoft_login`
-//! stops the wait (closing the dialog).
+//! stops the wait only when the user explicitly cancels.
 
 pub(crate) mod elyby_flow;
 
@@ -47,9 +47,24 @@ fn client_id() -> CommandResult<&'static str> {
     MSA_CLIENT_ID.filter(|id| !id.is_empty()).ok_or_else(|| AppError::new(auth::no_msa_client_id()))
 }
 
+pub(crate) fn check_restart() -> CommandResult<()> {
+    if crate::update::quitting() {
+        return Err(AppError::new(tr("The launcher is restarting", "Лаунчер перезапускается")));
+    }
+    Ok(())
+}
+
+pub(crate) fn login_in_progress(state: &AppState) -> bool {
+    state.microsoft_login_start.try_lock().is_err()
+        || state.microsoft_login.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+        || state.elyby_login.lock().unwrap_or_else(|p| p.into_inner()).is_active()
+        || state.ai.lock().unwrap_or_else(|p| p.into_inner()).openai_login_pending()
+}
+
 #[tauri::command]
 pub async fn start_microsoft_login(state: State<'_, AppState>) -> CommandResult<DeviceCodeInfo> {
     let _start = state.microsoft_login_start.lock().await;
+    check_restart()?;
     if state.microsoft_login.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some() {
         return Err(AppError::new(tr("A Microsoft sign-in is already in progress", "вход через Microsoft уже выполняется")));
     }
@@ -76,16 +91,27 @@ pub async fn finish_microsoft_login(app: AppHandle, state: State<'_, AppState>) 
         (pending.device.clone(), pending.cancel.subscribe())
     };
     let on_stage = |stage| events::microsoft_login_stage(&app, stage);
-    let outcome = tokio::select! {
-        account = auth::complete_microsoft_login(&state.paths, &state.http, client_id, &device, &on_stage) => account.map_err(AppError::from),
-        _ = cancelled.wait_for(|cancelled| *cancelled) => Err(AppError::new(tr("Microsoft sign-in was cancelled", "вход через Microsoft отменён"))),
+    let response = tokio::select! {
+        biased;
+        _ = cancelled.wait_for(|cancelled| *cancelled) => return Err(microsoft_cancelled()),
+        result = auth::authenticate_microsoft(&state.http, client_id, &device, &on_stage) => result,
     };
-    // A newer sign-in may have replaced this one; only clear our own.
-    let mut pending = state.microsoft_login.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if pending.as_ref().is_some_and(|pending| pending.device.device_code == device.device_code) {
-        *pending = None;
-    }
-    outcome
+    let account = finish_current_microsoft(&state.microsoft_login, &device.device_code, || {
+        Ok(auth::save_account(&state.paths, response?)?)
+    })?;
+    on_stage(microsoft::LoginStage::Done);
+    Ok(account)
+}
+
+fn microsoft_cancelled() -> AppError {
+    AppError::new(tr("Microsoft sign-in was cancelled", "Вход через Microsoft отменён"))
+}
+
+fn finish_current_microsoft<T>(slot: &std::sync::Mutex<Option<MicrosoftLogin>>, code: &str, commit: impl FnOnce() -> CommandResult<T>) -> CommandResult<T> {
+    // Under the same lock as Cancel: a late response cannot save an account or clear a new attempt.
+    let mut pending = slot.lock().unwrap_or_else(|p| p.into_inner());
+    pending.take_if(|p| p.device.device_code == code).ok_or_else(microsoft_cancelled)?;
+    commit()
 }
 
 #[tauri::command]
@@ -98,7 +124,9 @@ pub fn cancel_microsoft_login(state: State<'_, AppState>) {
 
 #[tauri::command]
 pub fn begin_elyby_login(state: State<'_, AppState>) -> CommandResult<u64> {
-    state.elyby_login.lock().unwrap_or_else(|p| p.into_inner()).reserve()
+    let mut flow = state.elyby_login.lock().unwrap_or_else(|p| p.into_inner());
+    check_restart()?;
+    flow.reserve()
 }
 
 #[tauri::command]
@@ -134,6 +162,45 @@ pub async fn elyby_login(
             ElybyLogin::TwoFactorRequired => ElybyLoginResult { account: None, two_factor_required: true },
         })
     })
+}
+
+#[cfg(test)]
+mod login_tests {
+    use super::*;
+
+    #[test]
+    fn background_restart_waits_and_a_stale_microsoft_reply_cannot_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::datadir::DataLocation {
+            root: dir.path().into(), exe_dir: dir.path().into(), source: crate::datadir::DataDirSource::Custom,
+        }).unwrap();
+        assert!(!login_in_progress(&state));
+        let start = state.microsoft_login_start.try_lock().unwrap();
+        assert!(login_in_progress(&state));
+        drop(start);
+        let attempt = |id: &str| MicrosoftLogin {
+            device: microsoft::DeviceCode { user_code: String::new(), device_code: id.into(), verification_uri: String::new(), expires_in: 5, interval: 1 },
+            cancel: watch::channel(false).0,
+        };
+        *state.microsoft_login.lock().unwrap() = Some(attempt("new"));
+        assert!(login_in_progress(&state));
+        assert!(finish_current_microsoft(&state.microsoft_login, "old", || -> CommandResult<()> { panic!("stale save") }).is_err());
+        finish_current_microsoft(&state.microsoft_login, "new", || Ok(())).unwrap();
+        assert!(!login_in_progress(&state));
+        assert!(finish_current_microsoft(&state.microsoft_login, "new", || -> CommandResult<()> { panic!("duplicate save") }).is_err());
+
+        let id = state.elyby_login.lock().unwrap().reserve().unwrap();
+        assert!(login_in_progress(&state));
+        assert!(state.elyby_login.lock().unwrap().cancel(id));
+        let (tx, rx) = watch::channel(false);
+        state.ai.lock().unwrap().openai_cancel = Some(tx);
+        assert!(login_in_progress(&state));
+        assert!(state.ai.lock().unwrap().require_no_login().is_err());
+        assert!(!*rx.borrow()); // Checking or saving settings must not cancel a browser login.
+        state.ai.lock().unwrap().cancel_openai_login();
+        assert!(*rx.borrow());
+        assert!(!login_in_progress(&state));
+    }
 }
 
 /// Writes the tokens of one account to a password-encrypted file; they never reach the UI.

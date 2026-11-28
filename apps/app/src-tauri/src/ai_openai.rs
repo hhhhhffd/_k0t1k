@@ -85,7 +85,9 @@ pub async fn ai_openai_login(
         if !trusted_endpoint(ai.config.provider, &ai.config.endpoint) {
             return Err(invalid("OpenAI sign-in requires the official endpoint"));
         }
-        ai.cancel_openai_login();
+        crate::accounts::check_restart()?;
+        ai.require_no_login()?;
+        ai.openai_generation = ai.openai_generation.wrapping_add(1);
         let (tx, rx) = tokio::sync::watch::channel(false);
         ai.openai_cancel = Some(tx);
         (ai.openai_generation, rx, ai.proxy.clone())
@@ -262,7 +264,7 @@ pub async fn disconnect_ai_openai(state: State<'_, AppState>) -> CommandResult<A
         if !trusted_endpoint(ai.config.provider, &ai.config.endpoint) {
             return Err(invalid("Select the official OpenAI connection first"));
         }
-        ai.cancel_openai_login();
+        ai.require_no_login()?;
         let mut identity = identity(&state.paths)?;
         identity.client_id = None;
         identity.subject = None;

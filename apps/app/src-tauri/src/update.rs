@@ -168,6 +168,10 @@ pub fn quitting() -> bool {
 
 /// Fails while an unrecoverable game, install, or tracked task is active.
 fn ensure_idle(app: &AppHandle, state: &AppState) -> CommandResult<()> {
+    // A browser verification intentionally leaves this window unfocused. Do not treat it as idle.
+    if crate::accounts::login_in_progress(state) {
+        return Err(AppError::new(tr("Finish or cancel the active sign-in before updating", "Перед обновлением завершите вход или нажмите «Отменить вход»")));
+    }
     if app.state::<std::sync::Mutex<crate::java_workbench::Desk>>().lock().unwrap_or_else(|e| e.into_inner()).has_project() {
         return Err(AppError::new(tr("Close your Java workshop project before restarting the launcher", "Перед перезапуском лаунчера закройте проект в мастерской модов")));
     }
