@@ -138,6 +138,7 @@ pub fn run() {
             ai_catalog::ai_catalog_query,
             ai_modpack::plan_ai_modpack,
             java_workbench::java_workshop_status,
+            java_workbench::java_workshop_activate,
             java_workbench::java_workshop_start,
             java_workbench::java_workshop_retarget,
             java_workbench::java_workshop_sources,

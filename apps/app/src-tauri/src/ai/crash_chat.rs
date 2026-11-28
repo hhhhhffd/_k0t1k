@@ -37,10 +37,23 @@ pub struct ApprovedCrashFiles {
     files: Vec<CrashFile>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AttachmentInfo {
     kind: CrashFileKind,
     name: String,
+}
+impl AttachmentInfo {
+    pub(crate) fn valid_checkpoint(&self) -> bool {
+        !self.name.is_empty()
+            && self.name.len() <= 255
+            && self.name != "."
+            && self.name != ".."
+            && !self
+                .name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+    }
 }
 
 pub(crate) struct ApprovedEvidence {

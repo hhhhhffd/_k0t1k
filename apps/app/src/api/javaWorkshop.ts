@@ -4,7 +4,7 @@ import type { CrashFile } from './crashChat'
 
 export interface JavaSource { path: string; content: string }
 export interface JavaDraft {
-  revision: number; name: string; entrypoint: string; minecraft: string; loader: LoaderId; loaderVersion: string; imported: boolean
+  sessionId: string; revision: number; name: string; entrypoint: string; minecraft: string; loader: LoaderId; loaderVersion: string; imported: boolean
   files: JavaSource[]; proposal: JavaSource[]; messages: { role: 'user' | 'assistant'; content: string; attachments?: { kind: string; name: string }[] }[]
   diagnostics: string | null; built: boolean
   fileName: string | null; needsSources: boolean
@@ -14,7 +14,8 @@ export interface JavaDraft {
 export type JavaInput = { kind: 'new'; id: string; name: string } | { kind: 'installed'; instanceId: string; fileName: string } | { kind: 'pickJar'; expectedName?: string; grantedPath?: string } | { kind: 'pickProject' }
 export const javaWorkshop = {
   status: () => call<JavaDraft | null>('java_workshop_status'),
-  start: (expected: number | null, minecraft: string, input: JavaInput, loader: LoaderId, loaderVersion: string) => call<JavaDraft | null>('java_workshop_start', { expected, minecraft, input, loader, loaderVersion }),
+  activate: (sessionId: string | null) => call<JavaDraft | null>('java_workshop_activate', { sessionId }),
+  start: (expected: number | null, minecraft: string, input: JavaInput, loader: LoaderId, loaderVersion: string, sessionId: string) => call<JavaDraft | null>('java_workshop_start', { expected, minecraft, input, loader, loaderVersion, sessionId }),
   retarget: (revision: number, minecraft: string, loader: LoaderId, loaderVersion: string) => call<JavaDraft>('java_workshop_retarget', { revision, minecraft, loader, loaderVersion }),
   sources: (revision: number) => call<JavaDraft | null>('java_workshop_sources', { revision }),
   ask: (revision: number, destination: string, model: string, message: string, includeDiagnostics: boolean, crash?: { source: string; files: CrashFile[] }) => call<JavaDraft>('java_workshop_ask', { revision, destination, model, message, includeDiagnostics, crash }),

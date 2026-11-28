@@ -1,5 +1,6 @@
 //! The project belongs to the player. The agent sees a selected snapshot, Gradle builds a disposable
 //! copy, and neither a successful build nor a model response writes into a live instance.
+mod checkpoint;
 mod io;
 mod repair;
 mod target;
@@ -35,6 +36,8 @@ type Libraries = BTreeMap<String, Arc<Vec<u8>>>;
 #[derive(Default)]
 pub struct Desk {
     revision: u64,
+    session: Option<(PathBuf, String)>,
+    dirty: bool,
     draft: Option<Draft>,
     decompiler_java: Option<PathBuf>,
     job: Option<Running>,
@@ -66,6 +69,7 @@ struct WorkshopMessage {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
+    session_id: String,
     revision: u64,
     name: String,
     entrypoint: String,
@@ -126,6 +130,11 @@ impl Desk {
     pub(crate) fn has_project(&self) -> bool {
         self.draft.is_some() || self.job.is_some()
     }
+    pub(crate) fn uses_session(&self, id: &str) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|(_, selected)| selected == id)
+    }
     fn check(&self, revision: Option<u64>) -> CommandResult<()> {
         if self.draft.as_ref().map(|_| self.revision) == revision {
             Ok(())
@@ -146,6 +155,11 @@ impl Desk {
         self.draft.as_ref().map(|d| {
             let files = d.files.previews();
             View {
+                session_id: self
+                    .session
+                    .as_ref()
+                    .map(|(_, id)| id.clone())
+                    .unwrap_or_default(),
                 revision: self.revision,
                 name: d.project.name.clone(),
                 entrypoint: d.project.entrypoint.clone(),
@@ -167,9 +181,17 @@ impl Desk {
             }
         })
     }
-    fn changed(&mut self) -> View {
+    fn changed(&mut self) -> CommandResult<View> {
         self.revision += 1;
-        self.view().expect("active workshop draft")
+        self.dirty = true;
+        let (root, id) = self
+            .session
+            .as_ref()
+            .ok_or_else(|| AppError::new("No workshop session selected"))?;
+        let dir = crate::chat_sessions::workshop_dir(root, id)?;
+        checkpoint::save(&dir, self.draft.as_ref().expect("active workshop draft"))?;
+        self.dirty = false;
+        Ok(self.view().expect("active workshop draft"))
     }
     fn draft(&mut self, revision: u64) -> CommandResult<&mut Draft> {
         self.check(Some(revision))?;
@@ -186,7 +208,7 @@ impl Desk {
             d.diagnostics = None;
         }
         d.reset_proposal();
-        Ok(self.changed())
+        self.changed()
     }
 }
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -244,7 +266,23 @@ struct Job<'a> {
 }
 impl<'a> Job<'a> {
     fn begin(store: &'a Mutex<Desk>, revision: Option<u64>, stage: &str) -> CommandResult<Self> {
+        Self::begin_for_session(store, revision, stage, None)
+    }
+    fn begin_for_session(
+        store: &'a Mutex<Desk>,
+        revision: Option<u64>,
+        stage: &str,
+        session: Option<&str>,
+    ) -> CommandResult<Self> {
         let mut d = lock(store);
+        if session.is_some_and(|id| !d.uses_session(id)) {
+            return Err(AppError::new("The selected workshop session changed"));
+        }
+        if d.dirty {
+            return Err(AppError::new(
+                "Save the current workshop checkpoint before continuing",
+            ));
+        }
         d.check(revision)?;
         d.idle()?;
         if crate::update::quitting() {
@@ -285,6 +323,57 @@ impl Drop for Job<'_> {
     fn drop(&mut self) {
         lock(self.store).job = None;
     }
+}
+#[tauri::command]
+pub fn java_workshop_activate(
+    state: State<'_, AppState>,
+    store: Store<'_>,
+    session_id: Option<String>,
+) -> CommandResult<Option<View>> {
+    activate(&mut lock(&store), state.paths.root(), session_id)
+}
+fn activate(
+    desk: &mut Desk,
+    root: &std::path::Path,
+    session_id: Option<String>,
+) -> CommandResult<Option<View>> {
+    desk.idle()?;
+    if let Some(ref id) = session_id {
+        let dir = crate::chat_sessions::workshop_dir(root, id)?;
+        if desk.uses_session(id) {
+            if desk.dirty {
+                checkpoint::save(
+                    &dir,
+                    desk.draft
+                        .as_ref()
+                        .ok_or_else(|| AppError::new("No project to save"))?,
+                )?;
+                desk.dirty = false;
+            }
+            return Ok(desk.view());
+        }
+        if desk.dirty {
+            return Err(AppError::new(
+                "Save the current workshop checkpoint before switching sessions",
+            ));
+        }
+        let draft = checkpoint::load(&dir)?;
+        desk.session = Some((root.to_path_buf(), id.clone()));
+        desk.draft = draft;
+    } else {
+        if desk.dirty {
+            return Err(AppError::new(
+                "Save the current workshop checkpoint before switching sessions",
+            ));
+        }
+        if desk.session.is_none() {
+            return Ok(None);
+        }
+        desk.session = None;
+        desk.draft = None;
+    }
+    desk.revision += 1;
+    Ok(desk.view())
 }
 #[tauri::command]
 pub fn java_workshop_status(store: Store<'_>) -> Option<View> {
@@ -363,6 +452,7 @@ pub async fn java_workshop_start(
     loader: Loader,
     loader_version: String,
     input: Input,
+    session_id: String,
 ) -> CommandResult<Option<View>> {
     if minecraft.is_empty()
         || minecraft.len() > 80
@@ -373,7 +463,7 @@ pub async fn java_workshop_start(
     {
         return Err(AppError::new("Choose a Minecraft version"));
     }
-    let job = Job::begin(&store, expected, "Opening project")?;
+    let job = Job::begin_for_session(&store, expected, "Opening project", Some(&session_id))?;
     let native = matches!(input, Input::PickProject);
     let Some((project, name)) =
         io::open_input(app, &state, input, loader, &minecraft, &loader_version).await?
@@ -393,8 +483,14 @@ pub async fn java_workshop_start(
     let mut d = lock(&store);
     d.check(expected)?;
     job.check()?;
+    if !d.uses_session(&session_id) {
+        return Err(AppError::new("The selected workshop session changed"));
+    }
+    let dir = crate::chat_sessions::workshop_dir(state.paths.root(), &session_id)?;
+    checkpoint::save(&dir, &draft)?;
     d.draft = Some(draft);
-    Ok(Some(d.changed()))
+    d.revision += 1;
+    Ok(d.view())
 }
 #[tauri::command]
 pub async fn java_workshop_retarget(
@@ -462,7 +558,7 @@ pub async fn java_workshop_retarget(
     d.artifact = None;
     d.candidate = None;
     d.diagnostics = None;
-    Ok(desk.changed())
+    desk.changed()
 }
 #[tauri::command]
 pub async fn java_workshop_sources(
@@ -496,7 +592,7 @@ pub async fn java_workshop_sources(
     d.reset_proposal();
     d.artifact = None;
     d.diagnostics = None;
-    Ok(Some(desk.changed()))
+    Ok(Some(desk.changed()?))
 }
 #[tauri::command]
 pub async fn java_workshop_add_library(
@@ -526,7 +622,7 @@ pub async fn java_workshop_add_library(
     d.artifact = None;
     d.candidate = None;
     d.diagnostics = None;
-    Ok(Some(desk.changed()))
+    Ok(Some(desk.changed()?))
 }
 #[tauri::command]
 pub async fn java_workshop_recover(
@@ -564,7 +660,7 @@ pub async fn java_workshop_recover(
     apply_to(&d.files, &recovered, &[])?;
     d.changes = recovered;
     desk.decompiler_java = Some(java_bin);
-    Ok(Some(desk.changed()))
+    Ok(Some(desk.changed()?))
 }
 
 #[tauri::command]
@@ -643,7 +739,7 @@ pub async fn java_workshop_ask(
     d.changes = changes;
     d.deletes = deletes;
     d.candidate = None;
-    Ok(desk.changed())
+    desk.changed()
 }
 #[tauri::command]
 pub fn java_workshop_review(store: Store<'_>, revision: u64, apply: bool) -> CommandResult<View> {
@@ -773,7 +869,7 @@ pub async fn java_workshop_build(
             d.diagnostics = Some(log_excerpt(&e));
         }
     }
-    Ok(desk.changed())
+    desk.changed()
 }
 #[tauri::command]
 pub async fn java_workshop_verify(
@@ -855,7 +951,10 @@ async fn verify_candidate(
             Ok(v) => v,
             Err(e) => {
                 job.check()?;
-                log = Some(format!("{}\n\nAgent: {e}", log.take().unwrap_or_default()));
+                log = Some(log_excerpt(&AppError::new(format!(
+                    "{}\n\nAgent: {e}",
+                    log.take().unwrap_or_default()
+                ))));
                 break;
             }
         };
@@ -886,7 +985,7 @@ async fn verify_candidate(
         d.artifact = verified;
         d.candidate = None;
     }
-    Ok(desk.changed())
+    desk.changed()
 }
 #[tauri::command]
 pub async fn java_workshop_export_project(
@@ -1015,6 +1114,13 @@ pub fn java_workshop_clear(store: Store<'_>, revision: u64) -> CommandResult<()>
         let mut desk = lock(&store);
         desk.check(Some(revision))?;
         desk.idle()?;
+        if desk.dirty {
+            return Err(AppError::new(
+                "Save the current workshop checkpoint before closing",
+            ));
+        }
+        desk.session = None;
+        desk.revision += 1;
         desk.draft.take()
     };
     drop(old);

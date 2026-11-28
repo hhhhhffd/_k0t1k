@@ -1,11 +1,163 @@
 use super::*;
 use std::io::{Cursor, Read};
 
+fn session(root: &std::path::Path) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    let base = root.join("chat-sessions");
+    k0t1k_core::placement::create_owned_directory(&base).unwrap();
+    let dir = base.join(&id);
+    k0t1k_core::placement::create_owned_directory(&dir).unwrap();
+    std::fs::write(dir.join("session.json"), serde_json::to_vec(&serde_json::json!({
+        "version": 1, "id": id, "kind": "workshop", "source": null, "title": "Test", "updatedAt": "2026-01-01T00:00:00Z",
+        "revision": 0, "process": null, "data": { "draft": "", "messages": [], "selected": null, "attachmentSource": null, "target": null }
+    })).unwrap()).unwrap();
+    id
+}
+
 fn file(path: &str, content: &str) -> SourcePreview {
     SourcePreview {
         path: path.into(),
         content: content.into(),
     }
+}
+
+#[test]
+fn checkpoints_isolate_sessions_and_restore_pending_edits_offline() {
+    let root = tempfile::tempdir().unwrap();
+    let a = session(root.path());
+    let b = session(root.path());
+    let dir_a = crate::chat_sessions::workshop_dir(root.path(), &a).unwrap();
+    let dir_b = crate::chat_sessions::workshop_dir(root.path(), &b).unwrap();
+    let kit = target::tests::kit(Loader::Fabric, "1.20.1", "0.20.1");
+    let mut first = open_draft(
+        java::create_project("first", "First").unwrap(),
+        kit.clone(),
+        None,
+        false,
+    )
+    .unwrap();
+    for i in 0..40 {
+        first.note(Role::User, format!("message {i}"));
+    }
+    first
+        .changes
+        .push(file("src/main/resources/example.mixins.json", "pending"));
+    first.candidate = Some(Arc::new(vec![1, 2]));
+    first.artifact = Some(Arc::new(vec![3, 4]));
+    let library = io::zip_project(BTreeMap::from([(
+        "data.bin".to_string(),
+        vec![0, 255, 128],
+    )]))
+    .unwrap();
+    first
+        .libraries
+        .insert("libs/example.jar".into(), Arc::new(library.clone()));
+    checkpoint::save(&dir_a, &first).unwrap();
+    let second = open_draft(
+        java::create_project("second", "Second").unwrap(),
+        kit,
+        None,
+        false,
+    )
+    .unwrap();
+    checkpoint::save(&dir_b, &second).unwrap();
+    let mut desk = Desk::default();
+    let view = activate(&mut desk, root.path(), Some(a.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.name, "First");
+    assert_eq!(view.messages.len(), 40);
+    assert!(!view.built && !view.checked_proposal);
+    assert_eq!(view.proposal.len(), 1);
+    assert_eq!(desk.draft.as_ref().unwrap().history().len(), 32);
+    assert_eq!(
+        desk.draft.as_ref().unwrap().libraries["libs/example.jar"].as_ref(),
+        &library
+    );
+    let revision = view.revision;
+    assert_eq!(
+        activate(&mut desk, root.path(), Some(a.clone()))
+            .unwrap()
+            .unwrap()
+            .revision,
+        revision
+    );
+    assert_eq!(
+        activate(&mut desk, root.path(), Some(b.clone()))
+            .unwrap()
+            .unwrap()
+            .name,
+        "Second"
+    );
+    assert!(desk.check(Some(revision)).is_err());
+    let mut restarted = Desk::default();
+    assert_eq!(
+        activate(&mut restarted, root.path(), Some(a))
+            .unwrap()
+            .unwrap()
+            .name,
+        "First"
+    );
+    assert_eq!(
+        activate(&mut restarted, root.path(), Some(b))
+            .unwrap()
+            .unwrap()
+            .name,
+        "Second"
+    );
+}
+
+#[test]
+fn checkpoint_busy_wrong_session_and_corruption_are_rejected() {
+    let root = tempfile::tempdir().unwrap();
+    let a = session(root.path());
+    let b = session(root.path());
+    let store = Mutex::new(Desk::default());
+    activate(&mut lock(&store), root.path(), Some(a.clone())).unwrap();
+    assert!(Job::begin_for_session(&store, None, "fixture", Some(&b)).is_err());
+    let job = Job::begin_for_session(&store, None, "fixture", Some(&a)).unwrap();
+    assert!(activate(&mut lock(&store), root.path(), Some(b.clone())).is_err());
+    drop(job);
+    let dir = crate::chat_sessions::workshop_dir(root.path(), &b).unwrap();
+    std::fs::write(dir.join("workshop.zip"), b"bad checkpoint").unwrap();
+    assert!(activate(&mut lock(&store), root.path(), Some(b)).is_err());
+    assert!(lock(&store).uses_session(&a));
+    assert_eq!(
+        std::fs::read(dir.join("workshop.zip")).unwrap(),
+        b"bad checkpoint"
+    );
+}
+
+#[test]
+fn failed_save_keeps_live_draft_and_prevents_switch_until_retry() {
+    let root = tempfile::tempdir().unwrap();
+    let a = session(root.path());
+    let b = session(root.path());
+    let dir = crate::chat_sessions::workshop_dir(root.path(), &a).unwrap();
+    let moved = root.path().join("temporarily-moved");
+    let draft = open_draft(
+        java::create_project("first", "First").unwrap(),
+        target::tests::kit(Loader::Fabric, "1.20.1", "0.20.1"),
+        None,
+        false,
+    )
+    .unwrap();
+    checkpoint::save(&dir, &draft).unwrap();
+    let mut desk = Desk::default();
+    activate(&mut desk, root.path(), Some(a.clone())).unwrap();
+    desk.draft
+        .as_mut()
+        .unwrap()
+        .note(Role::User, "unsaved".into());
+    std::fs::rename(&dir, &moved).unwrap();
+    assert!(desk.changed().is_err());
+    assert!(!dir.exists());
+    assert!(activate(&mut desk, root.path(), Some(b)).is_err());
+    assert_eq!(desk.draft.as_ref().unwrap().messages.len(), 1);
+    std::fs::rename(&moved, &dir).unwrap();
+    activate(&mut desk, root.path(), Some(a)).unwrap();
+    assert!(!desk.dirty);
+    assert_eq!(checkpoint::load(&dir).unwrap().unwrap().messages.len(), 1);
 }
 
 #[test]
@@ -121,10 +273,13 @@ fn exported_source_project_has_the_actual_resource_and_gradle_files() {
 }
 #[test]
 fn reviewing_a_verified_candidate_promotes_only_its_jar() {
+    let root = tempfile::tempdir().unwrap();
+    let id = session(root.path());
     let p = java::create_project("review_test", "Review test").unwrap();
     let files = SourceSet::new(p.initial_sources("1.20.1").unwrap()).unwrap();
     let mut desk = Desk {
         revision: 3,
+        session: Some((root.path().to_owned(), id)),
         draft: Some(Draft {
             project: Arc::new(p),
             workspace: Arc::new(GradleWorkspace::new().unwrap()),
@@ -273,6 +428,7 @@ async fn local_ollama_builds_for_the_selected_loader() {
     let game = std::env::var("WORKSHOP_TEST_MINECRAFT").unwrap_or_else(|_| "26.3".into());
     let profile = tempfile::tempdir().unwrap();
     let root = profile.path().to_owned();
+    let session_id = session(&root);
     k0t1k_core::ai::write_settings(
         &k0t1k_core::paths::Paths::new(&root),
         &serde_json::json!({"provider":"ollama","model":model,"endpoint":dest}),
@@ -304,8 +460,9 @@ async fn local_ollama_builds_for_the_selected_loader() {
     let files = draft.files.clone();
     {
         let mut desk = lock(&store);
+        desk.session = Some((profile.path().to_owned(), session_id));
         desk.draft = Some(draft);
-        desk.changed();
+        desk.changed().unwrap();
     }
     let (_tx, rx) = watch::channel(false);
     let (instruction, symbols): (&str, [&[u8]; 3]) = match loader {
@@ -368,7 +525,7 @@ async fn local_ollama_builds_for_the_selected_loader() {
         d.deletes = p.deletes;
         d.note(Role::User, instruction.into());
         d.note(Role::Assistant, p.reply);
-        desk.changed().revision
+        desk.changed().unwrap().revision
     };
     let checked = verify_candidate(&state, &store, revision, dest, &model, true)
         .await

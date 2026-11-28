@@ -26,7 +26,7 @@ const FORGE_JDK8_IMAGE: &str =
 const GRADLE8_JDK21_IMAGE: &str =
     "gradle:8.14.3-jdk21@sha256:21bd311ed01360c189b8870c6b6e988199ff10f72d445d02fb39d3cff9da91d7";
 /// Selected by the loader's verified development kit, never an image name supplied by a project.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GradleRuntime {
     Modern,
     ModernForge,
