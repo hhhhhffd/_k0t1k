@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowUp, ChevronDown, Code2, FileCode2, FolderOpen, Hammer, MessageSquare, Save } from '@lucide/vue'
+import { ChevronDown, Code2, FileCode2, Hammer, Save } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import * as api from '../api/commands'
 import { javaWorkshop as desk, type JavaDraft, type JavaInput } from '../api/javaWorkshop'
@@ -11,12 +11,12 @@ import { useLayoutStore } from '../stores/layout'
 import { errorMessage, LOADER_LABELS, loaderOf, minecraftVersionOf } from '../utils/format'
 import { useRatscanStore } from '../stores/ratscan'
 import { workshopRequest, type WorkshopRequest } from '../utils/modWorkshop'
-import AiAnswer from './AiAnswer.vue'
+import ChatFrame from './ChatFrame.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import SelectMenu from './SelectMenu.vue'
 
 const props = defineProps<{ active: boolean }>()
-const emit = defineEmits<{ configure: [] }>()
+const emit = defineEmits<{ configure: []; logs: [] }>()
 const strings = computed(() => javaWorkshopText[language.value])
 const instances = useInstancesStore()
 const project = ref<JavaDraft | null>(null)
@@ -64,9 +64,12 @@ const error = ref('')
 const notice = ref('')
 const confirm = ref<'replace' | 'clear' | 'sources' | 'install' | null>(null)
 const matchingInstall = computed(() => installChoices.value.find(i => i.value === installTarget.value))
-const logEnd = ref<HTMLElement>()
+const chat = ref<InstanceType<typeof ChatFrame>>()
+const pendingMessage = ref('')
+const chatMessages = computed(() => [...(project.value?.messages ?? []), ...(pendingMessage.value ? [{ role: 'user' as const, content: pendingMessage.value }] : [])])
 const attachmentsOpen = ref(false)
 const initialized = ref(false)
+const initializing = ref(true)
 let handledRequest: WorkshopRequest | null = null
 const targets = computed(() => [...new Set([target.value, ...versions.value.filter(v => v.type === 'release').map(v => v.version)].filter(Boolean))].map(value => ({ value, label: value })))
 const instanceOptions = computed(() => instances.instances.map(i => ({ value: i.id, label: i.name })))
@@ -137,7 +140,7 @@ async function run(action: () => Promise<void>) {
   busy.value = true; error.value = ''; notice.value = ''
   try { await action() } catch (cause) { error.value = errorMessage(cause) } finally { busy.value = false }
 }
-onMounted(() => run(async () => {
+onMounted(async () => { await run(async () => {
   if (api.isTauri) project.value = await desk.status()
   initialized.value = true
   const [settings, available] = await Promise.all([api.getAiSettings(), api.listMinecraftVersions()])
@@ -150,7 +153,7 @@ onMounted(() => run(async () => {
     target.value = project.value?.minecraft ?? (selected ? minecraftVersionOf(selected) : '')
   }
   if (!target.value) target.value = (available.find(v => v.recommended) ?? available.find(v => v.type === 'release'))?.version ?? ''
-}))
+}); initializing.value = false })
 function attach(input: JavaInput) {
   if (!canStart.value) return
   pendingInput.value = input
@@ -180,19 +183,23 @@ function sources() {
 }
 function ask() {
   const cfg = ai.value, prompt = message.value.trim()
-  if (!cfg?.configured || !prompt || !canStart.value || workshopRequest.value || pendingInput.value || targetMismatch.value || hasProposal.value) return
+  if (busy.value || !cfg?.configured || !prompt || !canStart.value || workshopRequest.value || pendingInput.value || targetMismatch.value || hasProposal.value) return
+  pendingMessage.value = prompt
   void run(async () => {
-    let current = project.value
-    if (!current) {
-      const id = `mod_${crypto.randomUUID().slice(0, 8)}`
-      current = await desk.start(null, target.value, { kind: 'new', id, name: id }, loader.value!, loaderVersion.value)
-      if (!current) return
-      project.value = current
-    }
-    if (current.needsSources) return
-    project.value = await desk.ask(current.revision, cfg.destination, cfg.model, prompt, diagnostics.value)
-    message.value = ''; diagnostics.value = false
-    await nextTick(); logEnd.value?.scrollIntoView({ block: 'nearest' })
+    try {
+      let current = project.value
+      if (!current) {
+        const id = `mod_${crypto.randomUUID().slice(0, 8)}`
+        current = await desk.start(null, target.value, { kind: 'new', id, name: id }, loader.value!, loaderVersion.value)
+        if (!current) return
+        project.value = current
+      }
+      if (current.needsSources) return
+      project.value = await desk.ask(current.revision, cfg.destination, cfg.model, prompt, diagnostics.value)
+      if (message.value.trim() === prompt) message.value = ''
+      diagnostics.value = false
+    } finally { pendingMessage.value = '' }
+    await nextTick(); chat.value?.scrollToEnd()
   })
 }
 function prepareRepair() {
@@ -200,7 +207,7 @@ function prepareRepair() {
     ? 'Исправь ошибки компилятора из приложенного вывода. Сохрани назначение мода, его класс и пакет.'
     : 'Fix the compiler errors in the attached diagnostics. Preserve the mod’s behavior, class and package.'
   diagnostics.value = true
-  logEnd.value?.querySelector('textarea')?.focus()
+  void nextTick(() => { chat.value?.focus(); chat.value?.scrollToEnd() })
 }
 function review(apply: boolean) { void run(async () => { project.value = await desk.review(project.value!.revision, apply) }) }
 function recover() { void run(async () => { const next = await desk.recover(project.value!.revision); if (next) project.value = next }) }
@@ -223,52 +230,47 @@ function addLibrary(modDependency: boolean) { void run(async () => { const next 
 function exportProject() { void run(async () => { if (await desk.exportProject(project.value!.revision)) notice.value = strings.value.savedProject }) }
 function cancelOperation() { void desk.cancel().catch(cause => { error.value = errorMessage(cause) }) }
 function saveJar() { void run(async () => { if (await desk.export(project.value!.revision)) notice.value = strings.value.saved }) }
-function clear() { confirm.value = null; void run(async () => { await desk.clear(project.value!.revision); project.value = null; message.value = ''; diagnostics.value = false; allowNetwork.value = false; selectedPath.value = ''; fileFilter.value = ''; standalone() }) }
+function clear() { confirm.value = null; void run(async () => { await desk.clear(project.value!.revision); project.value = null; diagnostics.value = false; allowNetwork.value = false; selectedPath.value = ''; fileFilter.value = ''; standalone() }) }
 </script>
 
 <template>
-  <section class="flex min-w-0 flex-col gap-4" :aria-label="strings.title">
-    <div class="flex flex-wrap items-end gap-3 border-b border-line pb-4">
-      <label class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.target }}</span><SelectMenu :model-value="target" :options="targets" searchable :aria-label="strings.target" :disabled="busy || hasProposal" @update:model-value="chooseTarget($event, loader, '')" /></label>
-      <label class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.loader }}</span><SelectMenu :model-value="loader ?? ''" :options="loaderOptions" :placeholder="strings.chooseLoader" :aria-label="strings.loader" :disabled="busy || hasProposal" @update:model-value="chooseTarget(target, $event as LoaderId, '')" /></label>
-      <label class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.loaderVersion }}</span><SelectMenu :model-value="loaderVersion" :options="loaderVersionOptions" searchable :placeholder="strings.loaderVersion" :aria-label="strings.loaderVersion" :disabled="busy || hasProposal || loadingLoaders || !loaderVersions.length" @update:model-value="chooseTarget(target, loader, $event)" /></label>
-      <button type="button" class="btn" :aria-expanded="attachmentsOpen" aria-controls="workshop-attachments" @click="attachmentsOpen = !attachmentsOpen"><FolderOpen :size="15" aria-hidden="true" />{{ strings.attachMenu }}<ChevronDown :size="14" aria-hidden="true" /></button>
-      <button v-if="targetMismatch" class="btn btn-primary" type="button" :disabled="busy || hasProposal || !canStart" @click="applyTarget">{{ strings.applyTarget }}</button>
-      <button v-if="workshopRequest" class="btn btn-ghost" type="button" :disabled="busy" @click="standalone">{{ strings.cancelSource }}</button>
-      <p v-if="loadingLoaders" class="w-full text-sm text-muted">{{ strings.loading }}</p>
-      <div v-else-if="loaderError" role="alert" class="w-full text-sm text-danger">{{ loaderError }} <button class="btn" type="button" @click="loaderRetry++">{{ t.gallery.retry }}</button></div>
-      <p v-else-if="target && loader && !loaderVersions.length" class="w-full text-sm text-warn">{{ strings.noLoaderVersions }}</p>
-      <p v-else-if="loader && loaderVersions.length && !loaderVersion" class="w-full text-sm text-warn">{{ strings.chooseLoaderVersion }}</p>
-      <p v-else-if="targetMismatch" class="w-full text-sm text-warn">{{ strings.targetMismatch }}</p>
-    </div>
-    <div v-show="attachmentsOpen" id="workshop-attachments" class="card flex flex-wrap items-end gap-2 p-3">
-        <button class="btn" :disabled="busy || !canStart" @click="attach({ kind: 'pickJar' })">{{ strings.attachJar }}</button>
-        <button class="btn" :disabled="busy || !canStart" @click="attach({ kind: 'pickProject' })">{{ strings.projectFolder }}</button>
-        <button v-if="project" class="btn" :disabled="busy" @click="addLibrary(false)">{{ strings.library }}</button>
-        <button v-if="project" class="btn" :disabled="busy" @click="addLibrary(true)">{{ strings.modLibrary }}</button>
-        <label class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.instance }}</span><SelectMenu :model-value="sourceInstance" :options="instanceOptions" :disabled="busy" :aria-label="strings.instance" :placeholder="strings.instance" @update:model-value="changeInstance" /></label>
-        <label v-if="sourceInstance && !external" class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.choose }}</span><SelectMenu :model-value="sourceFile" :options="fileOptions" searchable :disabled="busy || !canStart" :placeholder="strings.choose" :aria-label="strings.choose" @update:model-value="sourceFile = $event; attach({ kind: 'installed', instanceId: sourceInstance, fileName: $event })" /></label>
-    </div>
-    <p v-if="!api.isTauri" class="text-muted">{{ strings.desktopOnly }}</p>
-    <template v-if="project">
-      <div class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-raised px-4 py-3">
-        <div class="flex min-w-0 items-center gap-3"><FileCode2 :size="21" class="shrink-0 text-accent" /><div class="min-w-0"><h3 class="break-words font-semibold">{{ project.fileName || project.name }}</h3><p class="text-[12px] text-muted">{{ LOADER_LABELS[project.loader] }} {{ project.loaderVersion }} · Minecraft {{ project.environment?.minecraft || project.minecraft }}</p></div></div>
-        <div class="flex gap-2"><button class="btn btn-ghost" :disabled="busy" @click="confirm = 'clear'">{{ strings.close }}</button></div>
-      </div>
-      <details class="card p-3"><summary class="btn w-fit cursor-pointer"><FileCode2 :size="15" aria-hidden="true" />{{ strings.context }} · {{ project.files.length }}<ChevronDown :size="14" aria-hidden="true" /></summary>
-        <input v-model="fileFilter" class="input mt-2 w-full" :placeholder="strings.searchFiles" :aria-label="strings.searchFiles" />
-        <div class="mt-2 max-h-48 overflow-auto"><button v-for="f in filteredFiles" :key="f.path" class="tool w-full justify-start break-all text-left font-mono text-[12px]" :class="selectedPath === f.path && 'tool-active'" :aria-pressed="selectedPath === f.path" @click="selectedPath = f.path">{{ f.path }}</button></div>
-        <pre v-if="selectedFile" class="selectable mt-1 max-h-64 overflow-auto rounded bg-base p-3">{{ selectedFile.content }}</pre>
-        <p v-for="dependency in project.dependencies" :key="dependency" class="break-all text-sm text-muted">{{ dependency }}</p>
-        <p class="my-2 text-muted">{{ strings.attachHint }}</p><button class="btn" :disabled="busy" @click="project.files.length ? confirm = 'sources' : sources()">{{ strings.attach }}</button>
-      </details>
-      <div v-if="project.needsSources && !hasProposal" class="rounded-lg border border-warn/40 p-4"><p class="mb-2">{{ strings.noSources }}</p><div class="flex flex-wrap gap-2"><button class="btn btn-primary" :disabled="busy" @click="recover">{{ strings.recover }}</button><button class="btn" :disabled="busy" @click="sources">{{ strings.attach }}</button></div><p class="mt-2 text-[12px] text-muted">{{ strings.recoverHint }}</p></div>
-      <div v-else class="flex flex-col gap-3">
-        <div v-if="project.messages.length" class="flex flex-col gap-3" role="log" :aria-label="strings.history">
-          <article v-for="(m, index) in project.messages" :key="index" class="min-w-0 rounded-lg border border-line px-4 py-3" :class="m.role === 'user' ? 'ms-5 bg-raised' : 'me-5 bg-base'">
-            <p class="label">{{ m.role === 'user' ? strings.user : strings.assistant }}</p><AiAnswer v-if="m.role === 'assistant'" :source="m.content" /><p v-else class="selectable whitespace-pre-wrap break-words">{{ m.content }}</p>
-          </article>
+  <section class="flex min-h-0 min-w-0 flex-1 flex-col" :aria-label="strings.title">
+    <ChatFrame ref="chat" v-model="message" :busy="busy" :cancellable="!initializing" :disabled="!canStart || !!workshopRequest || !!pendingInput || hasProposal || !!project?.needsSources || targetMismatch" :configured="!!ai?.configured" :model="ai?.model" :destination="ai?.destination" :placeholder="strings.example" :status="progress || strings.loading" :messages="chatMessages" @send="ask" @configure="emit('configure')" @stop="cancelOperation" @logs="emit('logs')">
+      <template #empty><p class="text-sm text-muted">{{ strings.empty }}</p></template>
+      <template #top>
+        <div v-if="project" class="flex min-w-0 items-center gap-2 px-1 py-2 text-sm text-muted"><FileCode2 :size="15" class="shrink-0" /><span class="truncate">{{ project.fileName || project.name }}</span><span class="truncate">· {{ LOADER_LABELS[project.loader] }} {{ project.loaderVersion }} · {{ project.minecraft }}</span></div>
+      </template>
+      <template #attachments>
+        <span v-if="project?.imported" class="rounded-full border border-line px-2 py-1 text-xs">{{ project.fileName || project.name }}</span>
+        <label v-if="project?.diagnostics" class="text-xs text-muted"><input v-model="diagnostics" type="checkbox" /> {{ strings.include }}</label>
+      </template>
+      <template #tools="{ close }">
+        <button type="button" class="btn w-full justify-start" :disabled="busy || !canStart" @click="close(); attach({ kind: 'pickJar' })">{{ strings.attachJar }}</button>
+        <button type="button" class="btn w-full justify-start" :disabled="busy || !canStart" @click="close(); attach({ kind: 'pickProject' })">{{ strings.projectFolder }}</button>
+        <button type="button" class="btn w-full justify-start" :disabled="busy" @click="close(); attachmentsOpen = !attachmentsOpen">{{ strings.instance }}</button>
+        <button type="button" v-if="project" class="btn w-full justify-start" :disabled="busy" @click="close(); addLibrary(false)">{{ strings.library }}</button>
+        <button type="button" v-if="project" class="btn w-full justify-start" :disabled="busy" @click="close(); addLibrary(true)">{{ strings.modLibrary }}</button>
+      </template>
+      <template #options>
+        <details class="relative">
+          <summary class="btn max-w-56 cursor-pointer text-xs"><span class="truncate">{{ target || strings.target }} · {{ loader ? LOADER_LABELS[loader] : strings.loader }} {{ loaderVersion }}</span><ChevronDown :size="14" class="shrink-0" /></summary>
+          <div class="absolute bottom-full start-0 z-20 mb-2 flex w-64 max-w-[80vw] flex-col gap-2 rounded-lg border border-line bg-raised p-3 shadow-lg">
+            <label class="flex flex-col gap-1"><span class="label">{{ strings.target }}</span><SelectMenu :model-value="target" :options="targets" searchable :aria-label="strings.target" :disabled="busy || hasProposal" @update:model-value="chooseTarget($event, loader, '')" /></label>
+            <label class="flex flex-col gap-1"><span class="label">{{ strings.loader }}</span><SelectMenu :model-value="loader ?? ''" :options="loaderOptions" :placeholder="strings.chooseLoader" :aria-label="strings.loader" :disabled="busy || hasProposal" @update:model-value="chooseTarget(target, $event as LoaderId, '')" /></label>
+            <label class="flex flex-col gap-1"><span class="label">{{ strings.loaderVersion }}</span><SelectMenu :model-value="loaderVersion" :options="loaderVersionOptions" searchable :placeholder="strings.loaderVersion" :aria-label="strings.loaderVersion" :disabled="busy || hasProposal || loadingLoaders || !loaderVersions.length" @update:model-value="chooseTarget(target, loader, $event)" /></label>
+            <button type="button" v-if="targetMismatch" class="btn btn-primary" :disabled="busy || hasProposal || !canStart" @click="applyTarget">{{ strings.applyTarget }}</button>
+          </div>
+        </details>
+      </template>
+      <template #activity>
+        <div v-if="attachmentsOpen" class="flex flex-wrap items-end gap-2 rounded-lg border border-line p-3">
+          <label class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.instance }}</span><SelectMenu :model-value="sourceInstance" :options="instanceOptions" :disabled="busy" :aria-label="strings.instance" :placeholder="strings.instance" @update:model-value="changeInstance" /></label>
+          <label v-if="sourceInstance && !external" class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.choose }}</span><SelectMenu :model-value="sourceFile" :options="fileOptions" searchable :disabled="busy || !canStart" :placeholder="strings.choose" :aria-label="strings.choose" @update:model-value="sourceFile = $event; attachmentsOpen = false; attach({ kind: 'installed', instanceId: sourceInstance, fileName: $event })" /></label>
+          <button type="button" class="btn btn-ghost" @click="attachmentsOpen = false">{{ strings.dismiss }}</button>
         </div>
+        <button type="button" v-if="workshopRequest" class="btn btn-ghost" :disabled="busy" @click="standalone">{{ strings.cancelSource }}</button>
+        <div v-if="project" class="flex flex-col gap-3">
+          <div v-if="project.needsSources && !hasProposal" class="rounded-lg border border-warn/40 p-3"><p class="mb-2">{{ strings.noSources }}</p><div class="flex flex-wrap gap-2"><button type="button" class="btn btn-primary" :disabled="busy" @click="recover">{{ strings.recover }}</button><button type="button" class="btn" :disabled="busy" @click="sources">{{ strings.attach }}</button></div><p class="mt-2 text-xs text-muted">{{ strings.recoverHint }}</p></div>
         <div v-if="hasProposal" class="card flex flex-col gap-2 border-accent/50 p-4">
           <h3 class="flex items-center gap-2 font-semibold"><Code2 :size="16" />{{ strings.review }} · {{ project.proposal.length + project.deletes.length }}</h3>
           <details v-for="f in project.proposal" :key="f.path"><summary class="selectable cursor-pointer break-all font-mono">{{ f.path }}</summary>
@@ -276,33 +278,46 @@ function clear() { confirm.value = null; void run(async () => { await desk.clear
           </details>
           <p v-if="project.checkedProposal" role="status" class="text-ok">{{ strings.candidateBuilt }}</p>
           <p v-for="path in project.deletes" :key="path" class="break-all font-mono text-sm">{{ strings.deleted }}: {{ path }}</p>
-          <div class="flex flex-wrap gap-2"><button class="btn btn-primary" :disabled="busy" @click="review(true)">{{ strings.accept }}</button><button class="btn" :disabled="busy" @click="review(false)">{{ strings.discard }}</button></div>
+          <div class="flex flex-wrap gap-2"><button type="button" class="btn btn-primary" :disabled="busy" @click="review(true)">{{ strings.accept }}</button><button type="button" class="btn" :disabled="busy" @click="review(false)">{{ strings.discard }}</button></div>
         </div>
-        <div v-if="project.diagnostics" role="alert"><p class="font-semibold text-warn">{{ strings.diagnostics }}</p><pre class="selectable max-h-48 overflow-auto whitespace-pre-wrap rounded bg-base p-3">{{ project.diagnostics }}</pre><button v-if="!hasProposal && !message.trim()" class="btn mt-2" :disabled="busy" @click="prepareRepair">{{ language === 'ru' ? 'Подготовить запрос на исправление' : 'Prepare a repair request' }}</button></div>
+        <div v-if="project.diagnostics" role="alert"><p class="font-semibold text-warn">{{ strings.diagnostics }}</p><pre class="selectable max-h-48 overflow-auto whitespace-pre-wrap rounded bg-base p-3">{{ project.diagnostics }}</pre><button type="button" v-if="!hasProposal && !message.trim()" class="btn mt-2" :disabled="busy" @click="prepareRepair">{{ language === 'ru' ? 'Подготовить запрос на исправление' : 'Prepare a repair request' }}</button></div>
+          <details class="border-t border-line pt-2"><summary class="btn w-fit cursor-pointer">{{ strings.projectActions }}<ChevronDown :size="14" /></summary>
+      <details class="card p-3"><summary class="btn w-fit cursor-pointer"><FileCode2 :size="15" aria-hidden="true" />{{ strings.context }} · {{ project.files.length }}<ChevronDown :size="14" aria-hidden="true" /></summary>
+        <p class="mt-2 text-xs text-muted">{{ strings.share }}</p>
+        <input v-model="fileFilter" class="input mt-2 w-full" :placeholder="strings.searchFiles" :aria-label="strings.searchFiles" />
+        <div class="mt-2 max-h-48 overflow-auto"><button type="button" v-for="f in filteredFiles" :key="f.path" class="tool w-full justify-start break-all text-left font-mono text-[12px]" :class="selectedPath === f.path && 'tool-active'" :aria-pressed="selectedPath === f.path" @click="selectedPath = f.path">{{ f.path }}</button></div>
+        <pre v-if="selectedFile" class="selectable mt-1 max-h-64 overflow-auto rounded bg-base p-3">{{ selectedFile.content }}</pre>
+        <p v-for="dependency in project.dependencies" :key="dependency" class="break-all text-sm text-muted">{{ dependency }}</p>
+        <p class="my-2 text-muted">{{ strings.attachHint }}</p><button type="button" class="btn" :disabled="busy" @click="project.files.length ? confirm = 'sources' : sources()">{{ strings.attach }}</button>
+      </details>
         <details class="border-t border-line pt-3"><summary class="btn w-fit cursor-pointer"><Hammer :size="15" aria-hidden="true" />{{ strings.buildSection }}<ChevronDown :size="14" aria-hidden="true" /></summary>
           <div class="mt-2 flex flex-wrap items-center gap-2">
             <label class="w-full text-sm"><input v-model="allowNetwork" type="checkbox" :disabled="busy" /> {{ strings.network }}</label>
-            <button v-if="!hasProposal" class="btn" :disabled="busy || targetMismatch" @click="build"><Hammer :size="15" />{{ strings.build }}</button>
-            <button class="btn" :disabled="busy || targetMismatch || !ai?.configured" @click="verify">{{ strings.verify }}</button>
-            <button v-if="project.built && !hasProposal" class="btn" :disabled="busy || targetMismatch" @click="saveJar"><Save :size="15" />{{ strings.export }}</button>
+            <button type="button" v-if="!hasProposal" class="btn" :disabled="busy || targetMismatch" @click="build"><Hammer :size="15" />{{ strings.build }}</button>
+            <button type="button" class="btn" :disabled="busy || targetMismatch || !ai?.configured" @click="verify">{{ strings.verify }}</button>
+            <button type="button" v-if="project.built && !hasProposal" class="btn" :disabled="busy || targetMismatch" @click="saveJar"><Save :size="15" />{{ strings.export }}</button>
             <p v-if="ai?.configured" class="w-full break-all text-[12px] text-muted">{{ strings.verifyHint }} {{ ai.model }} · {{ ai.destination }}</p>
           </div>
         </details>
         <div v-if="project.built && !hasProposal && installChoices.length" class="flex flex-wrap items-end gap-2">
           <label class="flex min-w-44 flex-col gap-1"><span class="label">{{ strings.installTo }}</span><SelectMenu v-model="installTarget" :options="installChoices" :aria-label="strings.installTo" :disabled="busy" /></label>
-          <button class="btn" :disabled="busy || targetMismatch || !matchingInstall" @click="confirm = 'install'">{{ strings.install }}</button>
+          <button type="button" class="btn" :disabled="busy || targetMismatch || !matchingInstall" @click="confirm = 'install'">{{ strings.install }}</button>
         </div>
-      </div>
-      <button class="btn btn-ghost self-start" :disabled="busy || hasProposal || targetMismatch || project.needsSources" @click="exportProject">{{ strings.exportProject }}</button>
-    </template>
-    <form v-if="!hasProposal" ref="logEnd" class="card flex min-w-0 flex-col gap-3 p-4" @submit.prevent="ask">
-      <label class="flex flex-col gap-2"><span class="flex items-center gap-2 font-medium"><MessageSquare :size="15" />{{ strings.prompt }}</span><textarea v-model="message" class="input min-h-32" maxlength="4000" :placeholder="strings.example" :disabled="busy" @keydown.ctrl.enter.prevent="ask" @keydown.meta.enter.prevent="ask" /></label>
-      <label v-if="project?.diagnostics" class="flex items-center gap-2"><input v-model="diagnostics" type="checkbox" />{{ strings.include }}</label>
-      <div class="flex flex-wrap items-end justify-between gap-2"><div class="min-w-0 flex-1 text-[12px] text-muted"><p>{{ strings.share }}</p><p v-if="ai?.configured" class="mt-1 break-all font-mono">{{ ai.model }} · {{ ai.destination }}</p></div>
-        <button v-if="ai?.configured" class="btn btn-primary" type="submit" :disabled="busy || !message.trim() || !canStart || !!workshopRequest || !!pendingInput || (!!project && (project.needsSources || targetMismatch))"><ArrowUp :size="15" />{{ strings.send }}</button><button v-else type="button" class="btn btn-primary" :disabled="busy" @click="emit('configure')">{{ strings.configureModel }}</button>
-      </div>
-    </form>
-    <div v-if="busy" role="status" class="flex items-center gap-2 text-muted"><span>{{ progress || strings.loading }}</span><button class="btn btn-ghost" @click="cancelOperation">{{ strings.stop }}</button></div><p v-if="error" role="alert" class="selectable break-words text-danger">{{ error }}</p><p v-if="notice" role="status" class="text-ok">{{ notice }}</p>
+            <button type="button" class="btn btn-ghost" :disabled="busy || hasProposal || targetMismatch || project.needsSources" @click="exportProject">{{ strings.exportProject }}</button>
+            <button type="button" class="btn btn-ghost" :disabled="busy" @click="confirm = 'clear'">{{ strings.close }}</button>
+          </details>
+        </div>
+        <p v-if="error" role="alert" class="selectable break-words text-danger">{{ error }}</p><p v-if="notice" role="status" class="text-ok">{{ notice }}</p>
+      </template>
+      <template #hint>
+        <p v-if="!api.isTauri">{{ strings.desktopOnly }}</p>
+        <p v-else-if="loadingLoaders">{{ strings.loading }}</p>
+        <div v-else-if="loaderError" role="alert">{{ loaderError }} <button type="button" class="btn" @click="loaderRetry++">{{ t.gallery.retry }}</button></div>
+        <p v-else-if="target && loader && !loaderVersions.length">{{ strings.noLoaderVersions }}</p>
+        <p v-else-if="loader && loaderVersions.length && !loaderVersion">{{ strings.chooseLoaderVersion }}</p>
+        <p v-else-if="targetMismatch">{{ strings.targetMismatch }}</p>
+      </template>
+    </ChatFrame>
     <ConfirmDialog v-if="confirm === 'install'" :title="`${strings.installTo}: ${matchingInstall?.label}`" :text="strings.installHint" :confirm-label="strings.install" @close="confirm = null" @confirm="install" />
     <ConfirmDialog v-else-if="confirm" :title="confirm === 'sources' ? strings.attach : confirm === 'clear' ? strings.close : strings.replace" :text="confirm === 'sources' ? strings.attachHint : strings.replaceHint" :confirm-label="confirm === 'sources' ? strings.attach : confirm === 'clear' ? strings.close : strings.replaceAction" @close="cancelPrompt" @confirm="confirm === 'sources' ? sources() : confirm === 'clear' ? clear() : startAttachment()" />
   </section>
