@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft } from '@lucide/vue'
+import { Archive, ArrowLeft, Settings } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AiSettings from '../components/AiSettings.vue'
@@ -76,16 +76,16 @@ watch(screen, async current => {
 </script>
 
 <template>
-  <div class="ai-page mx-auto flex w-full min-w-0 flex-col">
-    <header class="ai-page-heading">
-      <RouterLink v-if="!inWorkshop" :to="{ name: 'ai' }" class="ai-up"><ArrowLeft :size="15" aria-hidden="true" />{{ t.aiPage.toDialog }}</RouterLink>
-      <div class="ai-heading-row">
-        <h1 ref="heading" tabindex="-1">{{ title }}</h1>
-        <nav v-if="inWorkshop" class="ai-utilities" :aria-label="t.settings.sections.ai">
-          <RouterLink :to="{ name: 'ai', hash: '#crash' }">{{ t.aiPage.crashArchive }}</RouterLink>
-          <RouterLink :to="{ name: 'ai', hash: '#connection' }">{{ t.aiPage.modelSettings }}</RouterLink>
-        </nav>
-      </div>
+  <div class="mx-auto flex w-full max-w-[1600px] min-w-0 flex-col gap-4 p-5">
+    <header class="flex flex-wrap items-center gap-2">
+      <h1 ref="heading" tabindex="-1" class="mr-auto text-xl font-bold">{{ title }}</h1>
+      <nav class="flex flex-wrap gap-2" :aria-label="t.settings.sections.ai">
+        <RouterLink v-if="!inWorkshop" :to="{ name: 'ai' }" class="btn"><ArrowLeft :size="15" aria-hidden="true" />{{ t.aiPage.toDialog }}</RouterLink>
+        <template v-else>
+          <RouterLink :to="{ name: 'ai', hash: '#crash' }" class="btn"><Archive :size="15" aria-hidden="true" />{{ t.aiPage.crashArchive }}</RouterLink>
+          <RouterLink :to="{ name: 'ai', hash: '#connection' }" class="btn"><Settings :size="15" aria-hidden="true" />{{ t.aiPage.modelSettings }}</RouterLink>
+        </template>
+      </nav>
     </header>
     <AiSettings v-if="screen === 'connection'" @configured="configured" />
     <CrashDialog v-if="visitedCrash" v-show="screen === 'crash'" ref="crashView" @configure="configure" />
@@ -96,16 +96,3 @@ watch(screen, async current => {
     </ModalDialog>
   </div>
 </template>
-
-<style scoped>
-.ai-page { max-width: 68rem; padding: clamp(1rem, 3vw, 2.25rem); gap: 1.25rem; }
-.ai-page-heading { display: grid; gap: .65rem; justify-items: start; }
-.ai-page h1 { color: var(--c-fg); font-size: clamp(1.4rem, 2.3vw, 1.85rem); font-weight: 700; line-height: 1.16; letter-spacing: -.03em; }
-.ai-heading-row { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem 1.5rem; }
-.ai-utilities { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
-.ai-utilities a { padding: .4rem 0; color: var(--c-muted); font-size: .875rem; text-decoration: none; }
-.ai-utilities a:hover { color: var(--c-fg); text-decoration: underline; }
-.ai-utilities a:focus-visible, .ai-up:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 3px; }
-.ai-up { display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; border-radius: .3rem; color: var(--c-muted); text-decoration: none; }
-.ai-up:hover { color: var(--c-fg); text-decoration: underline; }
-</style>
