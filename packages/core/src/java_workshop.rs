@@ -1,5 +1,6 @@
 //! Java mod projects: bounded import, reviewed text edits and loader-specific artifact verification.
 //! Project paths are portable paths inside a private workspace, never host paths or commands.
+mod checkpoint;
 mod descriptors;
 use crate::content::Loader;
 
