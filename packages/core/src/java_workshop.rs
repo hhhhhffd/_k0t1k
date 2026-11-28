@@ -264,8 +264,29 @@ fn read_zip_entries(
     if bytes.len() > MAX_JAR_BYTES {
         return Err(invalid("Mod JAR exceeds 128 MiB"));
     }
+    read_zip_entries_bounded(
+        bytes,
+        include,
+        MAX_JAR_BYTES,
+        MAX_PROJECT_BYTES,
+        MAX_ENTRIES,
+        safe_archive_path,
+    )
+}
+
+fn read_zip_entries_bounded(
+    bytes: &[u8],
+    include: impl Fn(&str) -> bool,
+    max_archive: usize,
+    max_expanded: usize,
+    max_entries: usize,
+    valid_path: impl Fn(&str) -> bool,
+) -> Result<BTreeMap<String, Vec<u8>>> {
+    if bytes.len() > max_archive {
+        return Err(invalid("Archive exceeds size limit"));
+    }
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-    if archive.len() > MAX_ENTRIES {
+    if archive.len() > max_entries {
         return Err(invalid("Mod JAR contains too many entries"));
     }
     // The name-indexed reader otherwise hides exact duplicate central directory entries.
@@ -277,7 +298,7 @@ fn read_zip_entries(
         let name = file.name()?.into_owned();
         let mode = file.unix_mode().unwrap_or(0) & 0o170000;
         if !matches!(mode, 0 | 0o100000 | 0o040000)
-            || !safe_archive_path(name.strip_suffix('/').unwrap_or(&name))
+            || !valid_path(name.strip_suffix('/').unwrap_or(&name))
         {
             return Err(invalid(format!("Invalid JAR entry: {name}")));
         }
@@ -288,7 +309,7 @@ fn read_zip_entries(
             .size()
             .try_into()
             .map_err(|_| invalid("Invalid JAR size"))?;
-        if size > MAX_JAR_BYTES || size > MAX_PROJECT_BYTES - total {
+        if size > MAX_JAR_BYTES || size > max_expanded - total {
             return Err(invalid("Expanded mod JAR exceeds the workshop size limit"));
         }
         total += size;

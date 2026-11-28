@@ -2,6 +2,17 @@
 use super::*;
 use std::io::Write;
 
+const MAX_CHECKPOINT_BYTES: usize = 300 * 1024 * 1024;
+// Includes descriptor metadata and up to MAX_FILES original source paths.
+const MAX_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
+
+fn checkpoint_path(path: &str) -> bool {
+    path == "manifest.json"
+        || ["sources/", "resources/", "classes/"]
+            .iter()
+            .any(|prefix| path.strip_prefix(prefix).is_some_and(safe_archive_path))
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -27,7 +38,7 @@ impl JavaProject {
             .checked_add(self.resources.len())
             .and_then(|n| n.checked_add(self.original_bytecode.len()))
             .ok_or_else(|| invalid("Checkpoint contains too many entries"))?;
-        if count >= MAX_ENTRIES {
+        if count > MAX_ENTRIES {
             return Err(invalid("Checkpoint contains too many entries"));
         }
         let mut total = 0usize;
@@ -56,12 +67,15 @@ impl JavaProject {
             source_order: self.sources.iter().map(|s| s.path.clone()).collect(),
         };
         let metadata = serde_json::to_vec(&manifest)?;
-        if metadata.len() > MAX_FILE_BYTES {
+        if metadata.len() > MAX_MANIFEST_BYTES {
             return Err(invalid("Checkpoint metadata exceeds size limit"));
         }
         let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
-        archive.start_file("manifest.json", options)?;
+        archive.start_file(
+            "manifest.json",
+            options.compression_method(zip::CompressionMethod::Deflated),
+        )?;
         archive
             .write_all(&metadata)
             .map_err(|e| invalid(e.to_string()))?;
@@ -103,30 +117,43 @@ impl JavaProject {
 
     /// Restore a checkpoint as untrusted data, without host paths or external tools.
     pub fn from_checkpoint(bytes: &[u8]) -> crate::Result<JavaProject> {
-        if bytes.len() > MAX_JAR_BYTES {
+        if bytes.len() > MAX_CHECKPOINT_BYTES {
             return Err(invalid("Checkpoint exceeds size limit"));
         }
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-        if archive.len() > MAX_ENTRIES {
+        if archive.len() > MAX_ENTRIES + 1 {
             return Err(invalid("Checkpoint contains too many entries"));
         }
         for i in 0..archive.len() {
             let file = archive.by_index(i)?;
             let name = file.name()?;
-            if (name == "manifest.json" || name.starts_with("sources/"))
-                && file.size() > MAX_FILE_BYTES as u64
+            if (name == "manifest.json" && file.size() > MAX_MANIFEST_BYTES as u64)
+                || (name.starts_with("sources/") && file.size() > MAX_FILE_BYTES as u64)
             {
                 return Err(invalid("Checkpoint text entry exceeds size limit"));
             }
         }
         drop(archive);
-        let mut entries = jar_entries(bytes)?;
+        let mut entries = read_zip_entries_bounded(
+            bytes,
+            |_| true,
+            MAX_CHECKPOINT_BYTES,
+            MAX_PROJECT_BYTES + MAX_MANIFEST_BYTES,
+            MAX_ENTRIES + 1,
+            checkpoint_path,
+        )?;
         let raw = entries
             .remove("manifest.json")
             .ok_or_else(|| invalid("Missing checkpoint manifest"))?;
-        if raw.len() > MAX_FILE_BYTES {
+        if raw.len() > MAX_MANIFEST_BYTES {
             return Err(invalid("Checkpoint metadata exceeds size limit"));
         }
+        entries.values().try_fold(0usize, |total, data| {
+            total
+                .checked_add(data.len())
+                .filter(|size| *size <= MAX_PROJECT_BYTES)
+                .ok_or_else(|| invalid("Checkpoint project exceeds size limit"))
+        })?;
         let manifest: Manifest = serde_json::from_slice(&raw)?;
         if manifest.version != 1 {
             return Err(invalid("Unsupported checkpoint version"));
@@ -306,6 +333,44 @@ mod tests {
             ("LICENSE", b"MIT"),
         ]);
         roundtrip(&import_gradle_archive(&gradle).unwrap());
+    }
+
+    #[test]
+    fn checkpoint_preserves_maximum_length_imported_paths() {
+        let descriptor = br#"{"schemaVersion":1,"id":"testmod","version":"1.0"}"#;
+        let mut path = format!(
+            "src/main/resources/{}/{}/",
+            "a".repeat(240),
+            "b".repeat(240)
+        );
+        path.push_str(&"c".repeat(512 - path.len() - 4));
+        path.push_str(".png");
+        assert_eq!(path.len(), 512);
+        let gradle = zip(&[
+            ("build.gradle", b"plugins {}"),
+            ("src/main/resources/fabric.mod.json", descriptor),
+            (&path, b"binary"),
+        ]);
+        roundtrip(&import_gradle_archive(&gradle).unwrap());
+    }
+
+    #[test]
+    fn zip_limits_are_independent_and_inclusive() {
+        let archive = zip(&[("one", b"ab"), ("two", b"cd")]);
+        let read = |max_archive, max_expanded, max_entries| {
+            read_zip_entries_bounded(
+                &archive,
+                |_| true,
+                max_archive,
+                max_expanded,
+                max_entries,
+                safe_archive_path,
+            )
+        };
+        assert!(read(archive.len(), 4, 2).is_ok());
+        assert!(read(archive.len() - 1, 4, 2).is_err());
+        assert!(read(archive.len(), 3, 2).is_err());
+        assert!(read(archive.len(), 4, 1).is_err());
     }
 
     #[test]
