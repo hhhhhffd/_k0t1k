@@ -12,18 +12,22 @@ import { useInstancesStore } from '../stores/instances'
 import { useLayoutStore } from '../stores/layout'
 import { errorMessage, LOADER_LABELS, loaderOf, minecraftVersionOf } from '../utils/format'
 import { useRatscanStore } from '../stores/ratscan'
-import { workshopMessage as message, workshopRequest, type WorkshopRequest } from '../utils/modWorkshop'
+import { workshopRequest, type WorkshopRequest } from '../utils/modWorkshop'
+import { useChatSessionsStore } from '../stores/chatSessions'
 import ChatFrame from './ChatFrame.vue'
 import ChatFileStrip from './ChatFileStrip.vue'
 import ChatFileChoices from './ChatFileChoices.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
 import SelectMenu from './SelectMenu.vue'
 
-const props = defineProps<{ active: boolean }>()
-const emit = defineEmits<{ configure: []; logs: [draft: string, revision: number | null] }>()
+const props = defineProps<{ active: boolean; sessionId: string; initialProject: JavaDraft | null }>()
+const emit = defineEmits<{ configure: []; logs: [draft: string, revision: number | null]; busy: [value: boolean]; newSession: [] }>()
+const sessions = useChatSessionsStore()
+const sessionId = props.sessionId
+const message = computed({ get: () => sessions.record(sessionId).data.draft, set: draft => sessions.patch(sessionId, { draft }) })
 const strings = computed(() => javaWorkshopText[language.value])
 const instances = useInstancesStore()
-const project = ref<JavaDraft | null>(null)
+const project = ref<JavaDraft | null>(props.initialProject)
 const ai = ref<AiSettings>()
 const target = ref('')
 const loader = ref<LoaderId | null>(null)
@@ -36,13 +40,15 @@ const loaderVersionOptions = computed(() => loaderVersions.value.map(v => ({ val
 const targetMismatch = computed(() => !!project.value && (project.value.minecraft !== target.value || project.value.loader !== loader.value || project.value.loaderVersion !== loaderVersion.value))
 let loaderRequest = 0
 const loaderRetry = ref(0)
-watch([target, loader, loaderRetry], async ([mc, selected]) => {
+const catalogRequested = ref(false)
+watch([target, loader, loaderRetry, catalogRequested], async ([mc, selected, , requested]) => {
+  if (!requested) return
   const request = ++loaderRequest
   const handoff = workshopRequest.value
   const saved = handoff?.minecraftVersion === mc && handoff.loader === selected ? handoff.loaderVersion
     : project.value?.minecraft === mc && project.value.loader === selected ? project.value.loaderVersion : undefined
-  const wanted = saved || loaderVersion.value
-  loaderVersions.value = []; loaderVersion.value = ''; loaderError.value = ''
+  const wanted = loaderVersion.value || saved
+  loaderVersions.value = []; loaderError.value = ''
   if (!mc || !selected) { loadingLoaders.value = false; return }
   loadingLoaders.value = true
   try {
@@ -50,12 +56,10 @@ watch([target, loader, loaderRetry], async ([mc, selected]) => {
     if (request !== loaderRequest) return
     loaderVersions.value = versions
     // Do not silently attach or retarget a saved project using a different loader release.
-    loaderVersion.value = versions.find(v => v.version === wanted)?.version ?? (saved ? '' : (versions.find(v => v.recommended) ?? versions[0])?.version ?? '')
+    loaderVersion.value = versions.find(v => v.version === wanted)?.version ?? (wanted || (versions.find(v => v.recommended) ?? versions[0])?.version || '')
   } catch (cause) {
     if (request === loaderRequest) {
       loaderError.value = errorMessage(cause)
-      // A catalog outage prevents choosing a new target, not chatting in an already resolved project.
-      if (!handoff && project.value?.minecraft === mc && project.value.loader === selected) loaderVersion.value = project.value.loaderVersion
     }
   } finally { if (request === loaderRequest) loadingLoaders.value = false }
 })
@@ -82,8 +86,9 @@ let evidenceRequest = 0
 const chatMessages = computed(() => [...(project.value?.messages ?? []), ...(pendingMessage.value ? [{ role: 'user' as const, content: pendingMessage.value, attachments: selectedLogs.value }] : [])])
 function toggleLog(kind: CrashFileKind) {
   selectedKinds.value = selectedKinds.value.includes(kind) ? selectedKinds.value.filter(k => k !== kind) : [...selectedKinds.value, kind]
+  if (evidence.value?.source.startsWith('archive:')) sessions.patch(sessionId, { selected: selectedKinds.value })
 }
-function resetLogs() { evidenceRequest++; evidence.value = null; selectedKinds.value = []; preparingLogs.value = false }
+function resetLogs() { evidenceRequest++; evidence.value = null; selectedKinds.value = []; preparingLogs.value = false; sessions.patch(sessionId, { attachmentSource: null, selected: null }) }
 async function attachCrash(source: string, forRevision: number) {
   if (busy.value || project.value?.revision !== forRevision) { error.value = strings.value.changedProject; return }
   resetLogs()
@@ -94,6 +99,7 @@ async function attachCrash(source: string, forRevision: number) {
     if (request !== evidenceRequest || project.value?.revision !== forRevision) return
     if (result.source !== source) throw new Error(strings.value.changedProject)
     evidence.value = result; selectedKinds.value = result.files.map(f => f.kind)
+    sessions.patch(sessionId, { attachmentSource: source.startsWith('archive:') ? source : null, selected: source.startsWith('archive:') ? selectedKinds.value : null })
     if (!result.files.length) notice.value = chatText[language.value].noFiles
     await nextTick(); chat.value?.focus()
   } catch (e) { if (request === evidenceRequest) error.value = errorMessage(e) }
@@ -125,7 +131,17 @@ let handledRequest: WorkshopRequest | null = null
 const targets = computed(() => [...new Set([target.value, ...versions.value.filter(v => v.type === 'release').map(v => v.version)].filter(Boolean))].map(value => ({ value, label: value })))
 const instanceOptions = computed(() => instances.instances.map(i => ({ value: i.id, label: i.name })))
 const fileOptions = computed(() => [...new Set([sourceFile.value, ...mods.value.map(mod => mod.fileName)].filter(Boolean))].map(value => ({ value, label: value })))
-const canStart = computed(() => api.isTauri && !!target.value && !!loader.value && !loadingLoaders.value && !loaderError.value && loaderVersions.value.some(v => v.version === loaderVersion.value))
+const canStart = computed(() => api.isTauri && !!target.value && !!loader.value && !!loaderVersion.value && (!catalogRequested.value || (!loadingLoaders.value && !loaderError.value && loaderVersions.value.some(v => v.version === loaderVersion.value))))
+async function openTargetCatalog() {
+  if (!catalogRequested.value) catalogRequested.value = true
+  if (!versions.value.length) {
+    try { versions.value = await api.listMinecraftVersions() } catch (cause) { loaderError.value = errorMessage(cause) }
+  }
+}
+watch([target, loader, loaderVersion, loaderVersions], () => {
+  if (target.value && loader.value && loaderVersion.value && loaderVersions.value.some(v => v.version === loaderVersion.value))
+    sessions.patch(sessionId, { target: { minecraft: target.value, loader: loader.value, loaderVersion: loaderVersion.value } })
+})
 const pendingInput = ref<JavaInput | null>(null)
 const allowNetwork = ref(false)
 const progress = ref('')
@@ -136,11 +152,12 @@ const selectedFile = computed(() => project.value?.files.find(f => f.path === se
 const hasProposal = computed(() => !!project.value && (project.value.proposal.length > 0 || project.value.deletes.length > 0))
 let progressTimer: ReturnType<typeof setInterval> | undefined
 watch(busy, value => {
+  emit('busy', value)
   if (progressTimer) clearInterval(progressTimer)
   progressTimer = undefined
   progress.value = ''
   if (value && api.isTauri) progressTimer = setInterval(() => { void desk.progress().then(value => { if (busy.value) progress.value = value ?? '' }).catch(cause => { error.value = errorMessage(cause) }) }, 1000)
-})
+}, { flush: 'sync' })
 onUnmounted(() => { if (progressTimer) clearInterval(progressTimer) })
 
 watch(() => props.active, visible => { if (!visible) { cancelPrompt(); if (targetMenu.value) targetMenu.value.open = false } })
@@ -148,8 +165,9 @@ watch(() => props.active, async visible => {
   if (!visible) return
   try { ai.value = await api.getAiSettings() } catch (cause) { ai.value = undefined; error.value = errorMessage(cause) }
 })
-watch(workshopRequest, request => {
-  if (!request) return
+watch([workshopRequest, () => props.active], ([request, active]) => {
+  if (!request || !active) return
+  void openTargetCatalog()
   installTarget.value = request.targetInstanceId ?? request.instanceId
   sourceInstance.value = request.instanceId
   sourceFile.value = request.fileName ?? ''
@@ -191,20 +209,43 @@ async function run(action: () => Promise<void>) {
   busy.value = true; error.value = ''; notice.value = ''
   try { await action() } catch (cause) { error.value = errorMessage(cause) } finally { busy.value = false }
 }
-onMounted(async () => { await run(async () => {
-  if (api.isTauri) project.value = await desk.status()
-  initialized.value = true
-  ai.value = await api.getAiSettings()
-  if (!workshopRequest.value) {
+onMounted(async () => {
+  const saved = sessions.record(sessionId).data
+  if (!workshopRequest.value || !props.active) {
     const selected = instances.byId(useLayoutStore().selectedId ?? '')
     const current = selected && loaderOf(selected)
-    loader.value = project.value?.loader ?? (current && !current.disabled ? current.id : 'fabric')
-    loaderVersion.value = project.value?.loaderVersion ?? (current && !current.disabled ? current.version : '')
-    target.value = project.value?.minecraft ?? (selected ? minecraftVersionOf(selected) : '')
+    loader.value = project.value?.loader ?? saved.target?.loader ?? (current && !current.disabled ? current.id : 'fabric')
+    loaderVersion.value = project.value?.loaderVersion ?? saved.target?.loaderVersion ?? (current && !current.disabled ? current.version : '')
+    target.value = project.value?.minecraft ?? saved.target?.minecraft ?? (selected ? minecraftVersionOf(selected) : '')
   }
-  versions.value = await api.listMinecraftVersions()
-  if (!target.value) target.value = (versions.value.find(v => v.recommended) ?? versions.value.find(v => v.type === 'release'))?.version ?? ''
-}); initializing.value = false })
+  initialized.value = true
+  const restoreRequest = ++evidenceRequest
+  try { ai.value = await api.getAiSettings() } catch (cause) { error.value = errorMessage(cause) }
+  if (restoreRequest === evidenceRequest && saved.attachmentSource?.startsWith('archive:')) {
+    const source = saved.attachmentSource
+    const request = restoreRequest
+    const selection = [...(saved.selected ?? [])]
+    try {
+      const result = await prepareCrashChat(source)
+      if (request !== evidenceRequest) { initializing.value = false; return }
+      if (result.source !== source) throw new Error(strings.value.changedProject)
+      evidence.value = result
+      selectedKinds.value = selection.filter(kind => result.files.some(file => file.kind === kind))
+    } catch (cause) { if (request === evidenceRequest) error.value = errorMessage(cause) }
+  }
+  initializing.value = false
+})
+async function validateTarget() {
+  if (catalogRequested.value) {
+    if (!canStart.value) throw new Error(loaderError.value || strings.value.chooseLoaderVersion)
+    return
+  }
+  const mc = target.value, family = loader.value, version = loaderVersion.value
+  if (!mc || !family || !version) throw new Error(strings.value.chooseLoaderVersion)
+  const found = await api.listLoaderVersions(mc, family)
+  if (!found.some(item => item.version === version)) throw new Error(strings.value.chooseLoaderVersion)
+  sessions.patch(sessionId, { target: { minecraft: mc, loader: family, loaderVersion: version } })
+}
 function attach(input: JavaInput) {
   if (!canStart.value) return
   pendingInput.value = input
@@ -217,7 +258,8 @@ async function startAttachment() {
   if (!input) return
   await run(async () => {
     try {
-      const result = await desk.start(project.value?.revision ?? null, target.value, input, loader.value!, loaderVersion.value)
+      await validateTarget()
+      const result = await desk.start(project.value?.revision ?? null, target.value, input, loader.value!, loaderVersion.value, sessionId)
       if (!result) { standalone(); return }
       resetLogs(); project.value = result; diagnostics.value = false; workshopRequest.value = null
       selectedPath.value = ''; fileFilter.value = ''; allowNetwork.value = false
@@ -239,18 +281,23 @@ function ask() {
   const crash = evidence.value && selectedLogs.value.length ? { source: evidence.value.source, files: selectedLogs.value } : undefined
   pendingMessage.value = prompt; message.value = ''
   void run(async () => {
+    let sent = false
     try {
       let current = project.value
       if (!current) {
+        await validateTarget()
         const id = `mod_${crypto.randomUUID().slice(0, 8)}`
-        current = await desk.start(null, target.value, { kind: 'new', id, name: id }, loader.value!, loaderVersion.value)
+        current = await desk.start(null, target.value, { kind: 'new', id, name: id }, loader.value!, loaderVersion.value, sessionId)
         if (!current) { if (!message.value) message.value = draft; return }
         project.value = current
       }
       project.value = await desk.ask(current.revision, cfg.destination, cfg.model, prompt, diagnostics.value, crash)
       diagnostics.value = false
+      sent = true
+      sessions.patch(sessionId, {}, prompt)
+      await sessions.flush(sessionId)
     } catch (e) {
-      if (!message.value) message.value = draft || prompt
+      if (!sent && !message.value) message.value = draft || prompt
       throw e
     } finally { pendingMessage.value = '' }
   })
@@ -283,7 +330,7 @@ function addLibrary(modDependency: boolean) { void run(async () => { const next 
 function exportProject() { void run(async () => { if (await desk.exportProject(project.value!.revision)) notice.value = strings.value.savedProject }) }
 function cancelOperation() { void desk.cancel().catch(cause => { error.value = errorMessage(cause) }) }
 function saveJar() { void run(async () => { if (await desk.export(project.value!.revision)) notice.value = strings.value.saved }) }
-function clear() { confirm.value = null; void run(async () => { await desk.clear(project.value!.revision); resetLogs(); project.value = null; diagnostics.value = false; allowNetwork.value = false; selectedPath.value = ''; fileFilter.value = ''; standalone() }) }
+function clear() { confirm.value = null; emit('newSession') }
 </script>
 
 <template>
@@ -307,9 +354,10 @@ function clear() { confirm.value = null; void run(async () => { await desk.clear
         <button type="button" v-if="project" class="tool w-full" :disabled="busy" @click="close(); addLibrary(true)">{{ strings.modLibrary }}</button>
       </template>
       <template #options>
-        <details ref="targetMenu" class="relative min-w-0">
+        <details ref="targetMenu" class="relative min-w-0" @toggle="targetMenu?.open && openTargetCatalog()">
           <summary class="btn max-w-56 cursor-pointer text-xs"><span class="truncate">{{ target || strings.target }} · {{ loader ? LOADER_LABELS[loader] : strings.loader }} {{ loaderVersion }}</span><ChevronDown :size="14" class="shrink-0" /></summary>
           <div class="absolute bottom-full start-0 z-20 mb-2 flex w-64 max-w-[80vw] flex-col gap-2 rounded-lg border border-line bg-raised p-3 shadow-lg">
+            <div v-if="loaderError" role="alert">{{ loaderError }} <button type="button" class="btn" @click="loaderRetry++; openTargetCatalog()">{{ t.gallery.retry }}</button></div>
             <label class="flex flex-col gap-1"><span class="label">{{ strings.target }}</span><SelectMenu :model-value="target" :options="targets" searchable :aria-label="strings.target" :disabled="busy || hasProposal" @update:model-value="chooseTarget($event, loader, '')" /></label>
             <label class="flex flex-col gap-1"><span class="label">{{ strings.loader }}</span><SelectMenu :model-value="loader ?? ''" :options="loaderOptions" :placeholder="strings.chooseLoader" :aria-label="strings.loader" :disabled="busy || hasProposal" @update:model-value="chooseTarget(target, $event as LoaderId, '')" /></label>
             <label class="flex flex-col gap-1"><span class="label">{{ strings.loaderVersion }}</span><SelectMenu :model-value="loaderVersion" :options="loaderVersionOptions" searchable :placeholder="strings.loaderVersion" :aria-label="strings.loaderVersion" :disabled="busy || hasProposal || loadingLoaders || !loaderVersions.length" @update:model-value="chooseTarget(target, loader, $event)" /></label>
@@ -367,9 +415,8 @@ function clear() { confirm.value = null; void run(async () => { await desk.clear
       <template #hint>
         <p v-if="preparingLogs" role="status" class="mb-1.5 text-xs text-muted">{{ chatText[language].loadingFiles }}</p>
         <p v-else-if="!api.isTauri" class="mb-1.5 text-xs text-muted">{{ strings.desktopOnly }}</p>
-        <p v-else-if="loadingLoaders">{{ strings.loading }}</p>
-        <div v-else-if="loaderError" role="alert">{{ loaderError }} <button type="button" class="btn" @click="loaderRetry++">{{ t.gallery.retry }}</button></div>
-        <p v-else-if="target && loader && !loaderVersions.length">{{ strings.noLoaderVersions }}</p>
+        <p v-else-if="catalogRequested && loadingLoaders">{{ strings.loading }}</p>
+        <p v-else-if="catalogRequested && target && loader && !loaderError && !loaderVersions.length">{{ strings.noLoaderVersions }}</p>
         <p v-else-if="loader && loaderVersions.length && !loaderVersion">{{ strings.chooseLoaderVersion }}</p>
         <p v-else-if="targetMismatch">{{ strings.targetMismatch }}</p>
       </template>
