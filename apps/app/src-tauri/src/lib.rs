@@ -44,6 +44,7 @@ mod tray;
 mod update;
 mod versions;
 mod window;
+mod workshop_agent;
 mod worlds;
 
 use tauri::{Manager, RunEvent, WindowEvent};
@@ -134,7 +135,13 @@ pub fn run() {
             ai_modpack::plan_ai_modpack,
             java_workbench::java_workshop_status,
             java_workbench::java_workshop_start,
+            java_workbench::java_workshop_retarget,
             java_workbench::java_workshop_sources,
+            java_workbench::java_workshop_add_library,
+            java_workbench::java_workshop_export_project,
+            java_workbench::java_workshop_progress,
+            java_workbench::java_workshop_cancel,
+            java_workbench::java_workshop_verify,
             java_workbench::java_workshop_ask,
             java_workbench::java_workshop_review,
             java_workbench::java_workshop_recover,

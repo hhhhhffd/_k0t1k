@@ -2,18 +2,14 @@
 import { ArrowLeft } from '@lucide/vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import AiHub from '../components/AiHub.vue'
 import AiSettings from '../components/AiSettings.vue'
 import CrashDialog from '../components/CrashDialog.vue'
 import JavaWorkshop from '../components/JavaWorkshop.vue'
 import ModalDialog from '../components/ModalDialog.vue'
-import { language, t } from '../i18n'
-import { javaWorkshopText } from '../i18n/javaWorkshop'
-import { openProjectName } from '../utils/modWorkshop'
+import { t } from '../i18n'
 
 const route = useRoute()
 const router = useRouter()
-const root = ref<HTMLElement>()
 const heading = ref<HTMLElement>()
 const crashView = ref<InstanceType<typeof CrashDialog>>()
 const returnButton = ref<HTMLButtonElement>()
@@ -30,20 +26,18 @@ const screen = computed(() => {
     case '#port': return 'port'
     case '#workshop': return 'workshop'
     case '#connection': return 'connection'
-    default: return !route.hash && pending.value ? 'connection' : 'home'
+    default: return !route.hash && pending.value ? 'connection' : 'workshop'
   }
 })
 const inWorkshop = computed(() => screen.value === 'create' || screen.value === 'port' || screen.value === 'workshop')
-const entryMode = computed(() => screen.value === 'create' ? 'new' : screen.value === 'port' ? 'port' : undefined)
 const visitedWorkshop = ref(false)
 const visitedCrash = ref(false)
-// Keep drafts on trips to model setup. The home screen itself must not load sources, archives or provider model lists.
+// Keep drafts mounted while the user visits diagnostics or model setup.
 watch(screen, current => {
   if (inWorkshop.value) visitedWorkshop.value = true
   if (current === 'crash') visitedCrash.value = true
 }, { immediate: true })
 const title = computed(() => {
-  if (inWorkshop.value) return javaWorkshopText[language.value].title
   if (screen.value === 'crash') return t.aiPage.diagnostics
   if (screen.value === 'connection') return t.aiPage.modelSettings
   return t.settings.sections.ai
@@ -74,26 +68,28 @@ function dismissReturn() {
   void router.replace({ name: 'ai', hash: '#connection' })
   heading.value?.focus()
 }
-watch(screen, async (current, previous) => {
+watch(screen, async current => {
   ready.value = false
   await nextTick()
-  if (screen.value !== current) return
-  const previousTile = current === 'home' && root.value?.querySelector<HTMLElement>(`[data-ai-entry="${previous}"]`)
-  if (previousTile) previousTile.focus()
-  else heading.value?.focus()
+  if (screen.value === current) heading.value?.focus()
 }, { flush: 'post' })
 </script>
 
 <template>
-  <div ref="root" class="ai-page mx-auto flex w-full min-w-0 flex-col" :class="{ 'ai-page-home': screen === 'home' }">
+  <div class="ai-page mx-auto flex w-full min-w-0 flex-col">
     <header class="ai-page-heading">
-      <RouterLink v-if="screen !== 'home'" :to="{ name: 'ai' }" class="ai-up"><ArrowLeft :size="15" aria-hidden="true" />{{ t.aiPage.allTools }}</RouterLink>
-      <h1 ref="heading" tabindex="-1">{{ title }}</h1>
+      <RouterLink v-if="!inWorkshop" :to="{ name: 'ai' }" class="ai-up"><ArrowLeft :size="15" aria-hidden="true" />{{ t.aiPage.toDialog }}</RouterLink>
+      <div class="ai-heading-row">
+        <h1 ref="heading" tabindex="-1">{{ title }}</h1>
+        <nav v-if="inWorkshop" class="ai-utilities" :aria-label="t.settings.sections.ai">
+          <RouterLink :to="{ name: 'ai', hash: '#crash' }">{{ t.aiPage.crashArchive }}</RouterLink>
+          <RouterLink :to="{ name: 'ai', hash: '#connection' }">{{ t.aiPage.modelSettings }}</RouterLink>
+        </nav>
+      </div>
     </header>
-    <AiHub v-if="screen === 'home'" :project-name="openProjectName ?? undefined" />
     <AiSettings v-if="screen === 'connection'" @configured="configured" />
     <CrashDialog v-if="visitedCrash" v-show="screen === 'crash'" ref="crashView" @configure="configure" />
-    <JavaWorkshop v-if="visitedWorkshop" v-show="inWorkshop" :active="inWorkshop" :entry-mode="entryMode" @project-change="openProjectName = $event" @configure="configure('workshop')" />
+    <JavaWorkshop v-if="visitedWorkshop" v-show="inWorkshop" :active="inWorkshop" @configure="configure('workshop')" />
     <ModalDialog v-if="ready && screen === 'connection' && pending" :title="returnLabel" size="sm" @close="dismissReturn">
       <p>{{ pending === 'workshop' ? t.ai.saved : t.aiPage.ready }}</p>
       <template #footer><button ref="returnButton" class="btn btn-primary" @click="resume">{{ returnLabel }}</button></template>
@@ -105,7 +101,11 @@ watch(screen, async (current, previous) => {
 .ai-page { max-width: 68rem; padding: clamp(1rem, 3vw, 2.25rem); gap: 1.25rem; }
 .ai-page-heading { display: grid; gap: .65rem; justify-items: start; }
 .ai-page h1 { color: var(--c-fg); font-size: clamp(1.4rem, 2.3vw, 1.85rem); font-weight: 700; line-height: 1.16; letter-spacing: -.03em; }
-.ai-page-home h1 { font-size: clamp(1.65rem, 3vw, 2.15rem); }
+.ai-heading-row { display: flex; width: 100%; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .65rem 1.5rem; }
+.ai-utilities { display: flex; flex-wrap: wrap; gap: .25rem 1rem; }
+.ai-utilities a { padding: .4rem 0; color: var(--c-muted); font-size: .875rem; text-decoration: none; }
+.ai-utilities a:hover { color: var(--c-fg); text-decoration: underline; }
+.ai-utilities a:focus-visible, .ai-up:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 3px; }
 .ai-up { display: inline-flex; align-items: center; gap: .4rem; min-height: 2rem; border-radius: .3rem; color: var(--c-muted); text-decoration: none; }
 .ai-up:hover { color: var(--c-fg); text-decoration: underline; }
 </style>

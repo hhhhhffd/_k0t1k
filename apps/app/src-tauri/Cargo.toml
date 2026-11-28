@@ -23,6 +23,8 @@ base64 = "0.23"
 dirs = "7"
 discord-rich-presence = "1.1"
 flate2 = "1"
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate", "unreserved"] }
 chrono = "0.4"
 tauri = { version = "2.12", features = ["tray-icon", "protocol-asset"] }
 tauri-plugin-dialog = "2.8"
@@ -38,9 +40,3 @@ ab_glyph = "0.2"
 sha2 = "0.11"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-tempfile = "3"
-
-[dev-dependencies]
-tempfile = "3"
