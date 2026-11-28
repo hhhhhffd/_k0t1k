@@ -677,6 +677,107 @@ mod tests {
         assert_eq!(list(root.path()).unwrap().sessions.len(), 1);
         assert!(load(root.path(), &good.summary.id).is_err());
     }
+    /// Exercises the real provider, persistence and resume path with an isolated synthetic profile.
+    #[tokio::test]
+    #[ignore = "requires an already installed local Ollama model on loopback"]
+    async fn local_ollama_continues_reopened_chat() {
+        use crate::ai::crash_chat::send_turn;
+        use crate::datadir::{DataDirSource, DataLocation};
+        let model =
+            std::env::var("K0T1K_TEST_OLLAMA_MODEL").expect("choose an installed local model");
+        assert!(!model.to_ascii_lowercase().contains("cloud"));
+        let endpoint = "http://127.0.0.1:11434/api/chat";
+        let root = tempfile::tempdir().unwrap();
+        let paths = k0t1k_core::paths::Paths::new(root.path());
+        k0t1k_core::ai::write_settings(
+            &paths,
+            &serde_json::json!({"provider":"ollama", "model":model, "endpoint":endpoint}),
+        )
+        .unwrap();
+        let app = || {
+            AppState::new(DataLocation {
+                root: root.path().into(),
+                exe_dir: root.path().into(),
+                source: DataDirSource::Custom,
+            })
+            .unwrap()
+        };
+        let source = "archive:synthetic-resume";
+        let marker = format!("HIST-{}", &Uuid::new_v4().simple().to_string()[..8]);
+        let id = {
+            let state = app();
+            let session = crash(root.path(), source);
+            let question = format!(
+                "The diagnostic marker for this Minecraft crash is {marker}. Acknowledge with OK."
+            );
+            let answer = send_turn(
+                &state,
+                source.into(),
+                vec![],
+                vec![],
+                question.clone(),
+                endpoint.into(),
+                model.clone(),
+                "en".into(),
+            )
+            .await
+            .unwrap();
+            let mut data = session.data;
+            data.draft = "What was the diagnostic marker? Return it verbatim.".into();
+            data.messages = vec![
+                Turn {
+                    role: Role::User,
+                    content: question,
+                    attachments: None,
+                },
+                Turn {
+                    role: Role::Assistant,
+                    content: answer,
+                    attachments: None,
+                },
+            ];
+            save(
+                root.path(),
+                &session.summary.id,
+                session.revision,
+                data,
+                "Synthetic history".into(),
+            )
+            .unwrap()
+            .summary
+            .id
+        };
+        // Nothing from the first app state or its in-memory conversation is passed to the model.
+        let restored = load(root.path(), &id).unwrap();
+        let history = restored
+            .data
+            .messages
+            .iter()
+            .map(|turn| {
+                serde_json::from_value(
+                    serde_json::json!({"role": turn.role, "content":turn.content}),
+                )
+                .unwrap()
+            })
+            .collect();
+        let response = send_turn(
+            &app(),
+            restored.summary.source.unwrap(),
+            vec![],
+            history,
+            restored.data.draft,
+            endpoint.into(),
+            model,
+            "en".into(),
+        )
+        .await
+        .unwrap();
+        assert!(
+            response.contains(&marker),
+            "local model did not recall the synthetic marker from saved history"
+        );
+    }
+
     #[test]
     fn serialized_limit_does_not_replace_old_record() {
         let root = tempfile::tempdir().unwrap();

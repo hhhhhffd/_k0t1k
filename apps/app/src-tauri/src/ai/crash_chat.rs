@@ -318,7 +318,7 @@ pub async fn send_crash_chat(
     .await
 }
 
-async fn send_turn(
+pub(crate) async fn send_turn(
     state: &AppState,
     source: String,
     files: Vec<CrashFile>,
