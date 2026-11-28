@@ -688,6 +688,56 @@ impl JavaProject {
         }
         Ok(files)
     }
+    /// Verify the selected artifact against the selected loader, not imported metadata.
+    /// Other loaders are rejected until their descriptors and bytecode can be verified.
+    pub fn check_gradle_artifact_for(
+        &self,
+        bytes: &[u8],
+        edited: &[SourcePreview],
+        minecraft: &str,
+        target: crate::content::Loader,
+        loader_version: &str,
+    ) -> Result<()> {
+        if target != crate::content::Loader::Fabric {
+            return Err(invalid(
+                "Artifact verification for this loader is not yet supported",
+            ));
+        }
+        if loader_version.is_empty() || loader_version.len() > 128 {
+            return Err(invalid("Invalid loader version"));
+        }
+        self.check_gradle_artifact(bytes, edited, minecraft)?;
+        let entries = jar_entries(bytes)?;
+        let metadata: serde_json::Value = serde_json::from_slice(
+            entries
+                .get("fabric.mod.json")
+                .ok_or_else(|| invalid("Missing Fabric descriptor"))?,
+        )?;
+        let requirement = &metadata["depends"]["fabricloader"];
+        let alternatives = match requirement {
+            serde_json::Value::String(s) => vec![s.clone()],
+            serde_json::Value::Array(items) if !items.is_empty() => items
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_owned)
+                        .ok_or_else(|| invalid("Invalid Fabric loader dependency"))
+                })
+                .collect::<Result<Vec<_>>>()?,
+            _ => {
+                return Err(invalid(
+                    "The output mod does not declare a Fabric loader target",
+                ));
+            }
+        };
+        if crate::content::modcompat::satisfies(target, &alternatives, loader_version) != Some(true)
+        {
+            return Err(invalid(format!(
+                "The output mod does not declare compatibility with Fabric loader {loader_version}"
+            )));
+        }
+        Ok(())
+    }
     /// Verify additional provenance that the build alone cannot prove for a reconstructed JAR.
     pub fn check_gradle_artifact(
         &self,

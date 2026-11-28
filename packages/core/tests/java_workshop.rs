@@ -332,6 +332,50 @@ fn imported_loader_constraints_require_a_proven_match() {
 }
 
 #[test]
+fn artifact_loader_check_uses_output_descriptor_and_fails_closed() {
+    use k0t1k_core::content::Loader;
+    let project = java_workshop::create_project("example", "Example").unwrap();
+    let class = minimal_class(&project.entrypoint.replace('.', "/"));
+    let class_path = format!("{}.class", project.entrypoint.replace('.', "/"));
+    let build = |dependency: Option<&str>, id: &str, minecraft: &str| {
+        let mut depends = serde_json::json!({"minecraft": minecraft});
+        if let Some(dependency) = dependency {
+            depends["fabricloader"] = dependency.into();
+        }
+        let metadata = serde_json::json!({"schemaVersion": 1, "id": id, "version": "1.0", "entrypoints": {"main": [project.entrypoint]}, "depends": depends}).to_string();
+        jar(&[
+            ("fabric.mod.json", metadata.as_bytes()),
+            (&class_path, &class),
+        ])
+    };
+    let reviewed = project.initial_sources("1.21.1").unwrap();
+    let check = |bytes: &[u8], loader, version| {
+        project.check_gradle_artifact_for(bytes, &reviewed, "1.21.1", loader, version)
+    };
+    let good = build(Some(">=0.16.0"), "example", "1.21.1");
+    assert!(check(&good, Loader::Fabric, "0.16.5").is_ok());
+    assert!(check(&good, Loader::Fabric, "0.15.0").is_err());
+    assert!(check(&good, Loader::Quilt, "0.16.5").is_err());
+    assert!(check(&build(None, "example", "1.21.1"), Loader::Fabric, "0.16.5").is_err());
+    assert!(
+        check(
+            &build(Some(">=0.16.0"), "other", "1.21.1"),
+            Loader::Fabric,
+            "0.16.5"
+        )
+        .is_err()
+    );
+    assert!(
+        check(
+            &build(Some(">=0.16.0"), "example", "1.20.1"),
+            Loader::Fabric,
+            "0.16.5"
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn bytecode_only_is_explicit_and_cannot_build_without_sources() {
     let bytes = jar(&[
         ("fabric.mod.json", METADATA),
