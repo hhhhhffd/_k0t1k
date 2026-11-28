@@ -16,6 +16,7 @@ import TaskBar from './components/TaskBar.vue'
 import ToastHost from './components/ToastHost.vue'
 import { language, t } from './i18n'
 import { useCustomizationStore } from './stores/customization'
+import { useCrashChatStore } from './stores/crashChat'
 import { useInstancesStore } from './stores/instances'
 import { useLayoutStore } from './stores/layout'
 import { useSettingsStore } from './stores/settings'
@@ -35,6 +36,14 @@ const route = useRoute()
 const router = useRouter()
 const LAST_VIEW = 'k0t1k.lastView'
 const viewReady = ref(false)
+
+function discussLatestCrash() {
+  const crash = instances.crashes[instances.crashes.length - 1]
+  if (!crash) return
+  const source = crash.archiveId ? `archive:${crash.archiveId}` : `live:${crash.sessionId}`
+  useCrashChatStore().thread(source, instances.byId(crash.instanceId)?.name ?? crash.instanceId)
+  void router.push({ name: 'ai', query: { chat: source } })
+}
 
 // Persist only the page and its in-app tab/hash, not link queries or forms.
 function saveView() {
@@ -127,7 +136,7 @@ onMounted(async () => {
     </template>
     <RelocationNotice v-if="relocationReport" :report="relocationReport" @close="relocationReport = null" />
     <BlockedFilesDialog v-if="tasks.blocked.length" :files="tasks.blocked" :instance-id="tasks.blockedInstanceId" @close="tasks.blocked = []" />
-    <button v-if="onboarding === null && instances.crashes.length && route.name !== 'ai'" class="btn btn-primary fixed bottom-12 right-4 z-50 shadow-lg" @click="router.push({ name: 'ai', hash: '#crash' })">{{ t.ai.reopen }}</button>
+    <button v-if="onboarding === null && instances.crashes.length && route.name !== 'ai'" class="btn btn-primary fixed bottom-12 right-4 z-50 shadow-lg" @click="discussLatestCrash">{{ t.ai.reopen }}</button>
     <ModCompatDialog />
     <LaunchScanDialog />
     <ToastHost />
