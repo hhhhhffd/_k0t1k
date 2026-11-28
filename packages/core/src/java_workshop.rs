@@ -450,6 +450,7 @@ fn editable_path(path: &str) -> bool {
             || name.ends_with(".gradle")
             || name.ends_with(".gradle.kts")
             || name == "gradle.properties"
+            || path == "gradle/forge-target.json"
             || notice(name)
             || lower.starts_with("readme")
             || matches!(name, "gradlew" | "gradlew.bat" | "gradle.lockfile")

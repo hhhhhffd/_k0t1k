@@ -29,5 +29,6 @@ pub mod settings;
 pub mod update;
 pub mod workshop_loom;
 pub mod workshop_runner;
+pub mod workshop_targets;
 
 pub use error::{Error, Result};
