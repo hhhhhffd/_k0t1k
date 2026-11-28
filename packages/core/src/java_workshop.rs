@@ -1,5 +1,7 @@
-//! Fabric mod projects: bounded import, reviewed text edits and verification of the packaged artifact.
+//! Java mod projects: bounded import, reviewed text edits and loader-specific artifact verification.
 //! Project paths are portable paths inside a private workspace, never host paths or commands.
+mod descriptors;
+use crate::content::Loader;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
@@ -149,6 +151,7 @@ pub fn validate_sources(files: &[SourcePreview]) -> Result<()> {
 /// so rebuilding cannot silently discard them.
 #[derive(Clone, Debug)]
 pub struct JavaProject {
+    pub loader: Loader,
     pub id: String,
     pub name: String,
     pub entrypoint: String,
@@ -164,29 +167,12 @@ pub struct JavaProject {
 impl JavaProject {
     /// True only when the imported metadata proves the loader version fits.
     pub fn supports_fabric_loader(&self, version: &str) -> bool {
-        let Some(value) = self
-            .metadata
-            .get("depends")
-            .and_then(|v| v.get("fabricloader"))
-        else {
-            return true; // Fabric treats an omitted dependency as unconstrained.
-        };
-        let alternatives = match value {
-            serde_json::Value::String(s) => vec![s.clone()],
-            serde_json::Value::Array(items) if !items.is_empty() => {
-                let Some(values) = items
-                    .iter()
-                    .map(|v| v.as_str().map(str::to_owned))
-                    .collect::<Option<Vec<_>>>()
-                else {
-                    return false;
-                };
-                values
-            }
-            _ => return false,
-        };
-        crate::content::modcompat::satisfies(crate::content::Loader::Fabric, &alternatives, version)
-            == Some(true)
+        self.supports_loader(Loader::Fabric, version)
+    }
+    pub fn supports_loader(&self, loader: Loader, version: &str) -> bool {
+        self.loader == loader
+            && descriptors::version_token(version)
+            && descriptors::loader_match(&self.metadata, loader, &self.id, version).unwrap_or(true)
     }
 }
 
@@ -214,22 +200,22 @@ pub(crate) fn jdk_argument_path(path: &std::path::Path) -> Result<&std::path::Pa
     }
 }
 
-/// Read an installable Fabric JAR without executing its classes, processing its manifest classpath,
-/// or making a build script from anything stored in the JAR. Classes are kept for local recovery.
+/// Read a single-loader JAR without executing classes, manifest classpaths or embedded scripts.
 pub fn inspect_jar(bytes: &[u8]) -> Result<JavaProject> {
     let mut entries = jar_entries(bytes)?;
-    let descriptor = entries
-        .remove("fabric.mod.json")
-        .ok_or_else(|| invalid("No fabric.mod.json at the root of this JAR"))?;
-    if descriptor.len() > MAX_FILE_BYTES {
-        return Err(invalid("Fabric descriptor is too large"));
+    let name = descriptors::sole_descriptor(&entries)?.0.to_owned();
+    let descriptor = entries.remove(&name).expect("selected descriptor exists");
+    let properties = BTreeMap::new();
+    let (loader, metadata) = descriptors::parse(&name, &descriptor, &properties)?;
+    let source_path = format!("src/main/resources/{name}");
+    let mut project = project_metadata(loader, metadata, &source_path, false, &properties)?;
+    if let Some(c) = descriptors::mod_class(&entries, loader, &project.id) {
+        project.entrypoint = c.trim_end_matches(".class").replace('/', ".");
     }
-    let metadata: serde_json::Value = serde_json::from_slice(&descriptor)?;
-    let mut project = project_metadata(metadata, FABRIC_DESCRIPTOR, false, &BTreeMap::new())?;
     project.sources.push(SourcePreview {
-        path: FABRIC_DESCRIPTOR.into(),
+        path: source_path,
         content: String::from_utf8(descriptor)
-            .map_err(|_| invalid("Invalid UTF-8 Fabric descriptor"))?,
+            .map_err(|_| invalid("Invalid UTF-8 mod descriptor"))?,
     });
     for (name, data) in entries {
         if name.ends_with(".class") {
@@ -457,7 +443,10 @@ fn editable_path(path: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     !binary_extension(path)
         && (source_unit(path)
-            || source_root(path).is_some_and(|(_, kind, _)| kind == "resources")
+            || source_root(path)
+                .is_some_and(|(_, kind, _)| matches!(kind, "resources" | "templates"))
+            || path.starts_with("gradle/workshop-origin/")
+                && (name.ends_with(".json") || name.ends_with(".toml"))
             || name.ends_with(".gradle")
             || name.ends_with(".gradle.kts")
             || name == "gradle.properties"
@@ -473,7 +462,7 @@ fn editable_path(path: &str) -> bool {
 }
 fn permitted_input(path: &str) -> bool {
     editable_path(path)
-        || source_root(path).is_some_and(|(_, kind, _)| kind == "resources")
+        || source_root(path).is_some_and(|(_, kind, _)| matches!(kind, "resources" | "templates"))
         || path == "gradle/wrapper/gradle-wrapper.jar"
         || (path.starts_with("libs/") || path.starts_with("mod-libs/")) && path.ends_with(".jar")
 }
@@ -486,33 +475,18 @@ fn property_value(template: &str, properties: &BTreeMap<String, String>) -> Stri
         .unwrap_or_else(|| template.to_owned())
 }
 fn project_metadata(
+    loader: Loader,
     metadata: serde_json::Value,
     descriptor: &str,
     gradle_project: bool,
     properties: &BTreeMap<String, String>,
 ) -> Result<JavaProject> {
-    if metadata["schemaVersion"].as_u64() != Some(1)
-        || metadata["version"].as_str().is_none_or(str::is_empty)
-    {
-        return Err(invalid("Invalid Fabric descriptor schema or mod version"));
-    }
-    let id = property_value(metadata["id"].as_str().unwrap_or(""), properties);
-    if !valid_mod_id(&id) {
-        return Err(invalid(
-            "Cannot determine a valid Fabric mod ID from fabric.mod.json and gradle.properties",
-        ));
-    }
-    let name = property_value(metadata["name"].as_str().unwrap_or(&id), properties);
-    let mut first = String::new();
-    for value in entrypoints(&metadata)? {
-        if first.is_empty() {
-            first = value.1.to_owned();
-        }
-    }
+    let (id, name, entrypoint) = descriptors::identity(&metadata, loader, properties)?;
     Ok(JavaProject {
+        loader,
         id,
         name,
-        entrypoint: first,
+        entrypoint,
         sources: Vec::new(),
         bytecode_only: false,
         metadata,
@@ -627,27 +601,160 @@ impl JavaProject {
     /// Set the target in a reconstructed, editable descriptor *once*. A source project's own
     /// expansion rules are authoritative; materializing later never overrides reviewed changes.
     pub fn initial_sources(&self, minecraft: &str) -> Result<Vec<SourcePreview>> {
-        let mut files = self.sources.clone();
-        if !self.gradle_project {
-            let file = files
-                .iter_mut()
-                .find(|f| f.path == self.descriptor)
-                .ok_or_else(|| invalid("Missing editable Fabric descriptor"))?;
-            let mut metadata = self.metadata.clone();
-            if !valid_target(minecraft) {
-                return Err(invalid("Invalid target Minecraft version"));
-            }
-            let dependencies = metadata
-                .as_object_mut()
-                .ok_or_else(|| invalid("Invalid Fabric metadata"))?
-                .entry("depends")
-                .or_insert_with(|| serde_json::json!({}))
-                .as_object_mut()
-                .ok_or_else(|| invalid("Invalid Fabric dependencies"))?;
-            dependencies.insert("minecraft".into(), minecraft.into());
-            file.content = serde_json::to_string_pretty(&metadata)?;
+        if self.gradle_project {
+            return Ok(self.sources.clone());
         }
-        Ok(files)
+        self.prepare_sources(
+            &SourceSet::new(self.sources.clone()).map_err(|e| invalid(e.to_string()))?,
+            self.loader,
+            self.loader,
+            minecraft,
+            None,
+        )
+        .map(|s| s.previews())
+    }
+    pub fn initial_sources_for(
+        &self,
+        minecraft: &str,
+        target: Loader,
+        loader_version: &str,
+    ) -> Result<Vec<SourcePreview>> {
+        if target == self.loader && self.gradle_project {
+            return Ok(self.sources.clone());
+        }
+        let files = SourceSet::new(self.sources.clone()).map_err(|e| invalid(e.to_string()))?;
+        self.retarget_descriptors(&files, self.loader, target, minecraft, loader_version)
+            .map(|s| s.previews())
+    }
+    pub fn retarget_descriptors(
+        &self,
+        files: &SourceSet,
+        from: Loader,
+        to: Loader,
+        minecraft: &str,
+        loader_version: &str,
+    ) -> Result<SourceSet> {
+        self.prepare_sources(files, from, to, minecraft, Some(loader_version))
+    }
+    fn prepare_sources(
+        &self,
+        files: &SourceSet,
+        from: Loader,
+        to: Loader,
+        minecraft: &str,
+        lv: Option<&str>,
+    ) -> Result<SourceSet> {
+        let mut tree = files.files.clone();
+        let (old_path, old_file) = descriptor_path(tree.keys().map(String::as_str))?;
+        let old_path = old_path.to_owned();
+        let old_file = old_file.to_owned();
+        let props = gradle_properties(tree.get("gradle.properties").map(String::as_str));
+        let text = tree.remove(&old_path).unwrap();
+        let (actual, mut metadata) = descriptors::parse(&old_file, text.as_bytes(), &props)?;
+        if actual != from {
+            return Err(invalid(
+                "Reviewed source descriptor no longer matches the previous loader",
+            ));
+        }
+        let target_file = descriptors::native_path(to, minecraft);
+        let target_path = if from == to {
+            format!("{}{target_file}", old_path.strip_suffix(&old_file).unwrap())
+        } else if to == self.loader
+            && descriptors::source_name(&self.descriptor) == Some(target_file)
+        {
+            self.descriptor.clone()
+        } else {
+            let prefix = old_path
+                .strip_prefix("src/")
+                .map(|_| "")
+                .or_else(|| old_path.split_once("/src/").map(|(p, _)| p))
+                .unwrap_or("");
+            format!(
+                "{}src/main/resources/{target_file}",
+                if prefix.is_empty() {
+                    String::new()
+                } else {
+                    format!("{prefix}/")
+                }
+            )
+        };
+        if from != to {
+            // Keep the previously reviewed descriptor out of the packaged resources. Switching back
+            // restores its metadata rather than silently losing entrypoints, mixins or dependencies.
+            let stash = |loader: Loader| {
+                format!(
+                    "gradle/workshop-origin/{}.{}",
+                    loader.modrinth_id(),
+                    if matches!(loader, Loader::Fabric | Loader::Quilt) {
+                        "json"
+                    } else {
+                        "toml"
+                    }
+                )
+            };
+            let backup = stash(from);
+            if tree.insert(backup, text).is_some() {
+                return Err(invalid(
+                    "An existing workshop descriptor backup would be overwritten",
+                ));
+            }
+            if let Some(saved) = tree.remove(&stash(to)) {
+                let (family, restored) = descriptors::parse(target_file, saved.as_bytes(), &props)?;
+                if family != to || descriptors::identity(&restored, to, &props)?.0 != self.id {
+                    return Err(invalid(
+                        "Saved descriptor has a different loader or mod identity",
+                    ));
+                }
+                metadata = restored;
+            } else {
+                let (old_id, name, entry) = descriptors::identity(&metadata, from, &props)?;
+                if old_id != self.id {
+                    return Err(invalid("The reviewed source has a different mod ID"));
+                }
+                let (version, license) = descriptors::version_license(
+                    &metadata,
+                    from,
+                    &props,
+                    tree.get("gradle/imported-manifest.mf").map(String::as_str),
+                )?;
+                let class = if entry.is_empty() {
+                    &self.entrypoint
+                } else {
+                    &entry
+                };
+                let class = class
+                    .split("::")
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("workshop.PortEntrypoint");
+                let mut next = descriptors::for_target(
+                    to,
+                    &self.id,
+                    &name,
+                    (&version, &license),
+                    class,
+                    minecraft,
+                    lv.ok_or_else(|| invalid("Select a target loader version"))?,
+                )?;
+                descriptors::carry_resources(from, to, &metadata, &mut next)?;
+                metadata = next;
+            }
+        }
+        descriptors::retarget_values(&mut metadata, to, &self.id, minecraft, lv)?;
+        if tree
+            .insert(target_path, descriptors::encode(to, &metadata)?)
+            .is_some()
+        {
+            return Err(invalid(
+                "A different descriptor already occupies the target path",
+            ));
+        }
+        SourceSet::new(
+            tree.into_iter()
+                .map(|(path, content)| SourcePreview { path, content })
+                .collect(),
+        )
+        .map_err(|e| invalid(e.to_string()))
     }
     /// Complete source snapshot. Only opaque files are inherited; deleting a reviewed text
     /// file really deletes it. A class-only input cannot be turned into a truncated resource mod.
@@ -655,6 +762,14 @@ impl JavaProject {
         &self,
         edited: &[SourcePreview],
         minecraft: &str,
+    ) -> Result<BTreeMap<String, Vec<u8>>> {
+        self.workspace_files_for(edited, minecraft, self.loader)
+    }
+    pub fn workspace_files_for(
+        &self,
+        edited: &[SourcePreview],
+        minecraft: &str,
+        target: Loader,
     ) -> Result<BTreeMap<String, Vec<u8>>> {
         if !valid_target(minecraft) {
             return Err(invalid("Invalid target Minecraft version"));
@@ -683,13 +798,21 @@ impl JavaProject {
             }
         }
         check_file_tree(files.keys().map(String::as_str)).map_err(|e| invalid(e.to_string()))?;
-        if !files.contains_key(&self.descriptor) {
-            return Err(invalid("Cannot build without the reviewed fabric.mod.json"));
+        let (desc, path) = descriptor_path(files.keys().map(String::as_str))?;
+        let props = gradle_properties(
+            files
+                .get("gradle.properties")
+                .and_then(|v| std::str::from_utf8(v).ok()),
+        );
+        let (family, metadata) = descriptors::parse(path, &files[desc], &props)?;
+        if family != target || descriptors::identity(&metadata, family, &props)?.0 != self.id {
+            return Err(invalid(
+                "The reviewed descriptor does not match the selected loader and mod ID",
+            ));
         }
         Ok(files)
     }
-    /// Verify the selected artifact against the selected loader, not imported metadata.
-    /// Other loaders are rejected until their descriptors and bytecode can be verified.
+    /// Verify the selected artifact against the requested loader, not the input mod's format.
     pub fn check_gradle_artifact_for(
         &self,
         bytes: &[u8],
@@ -698,45 +821,7 @@ impl JavaProject {
         target: crate::content::Loader,
         loader_version: &str,
     ) -> Result<()> {
-        if target != crate::content::Loader::Fabric {
-            return Err(invalid(
-                "Artifact verification for this loader is not yet supported",
-            ));
-        }
-        if loader_version.is_empty() || loader_version.len() > 128 {
-            return Err(invalid("Invalid loader version"));
-        }
-        self.check_gradle_artifact(bytes, edited, minecraft)?;
-        let entries = jar_entries(bytes)?;
-        let metadata: serde_json::Value = serde_json::from_slice(
-            entries
-                .get("fabric.mod.json")
-                .ok_or_else(|| invalid("Missing Fabric descriptor"))?,
-        )?;
-        let requirement = &metadata["depends"]["fabricloader"];
-        let alternatives = match requirement {
-            serde_json::Value::String(s) => vec![s.clone()],
-            serde_json::Value::Array(items) if !items.is_empty() => items
-                .iter()
-                .map(|v| {
-                    v.as_str()
-                        .map(str::to_owned)
-                        .ok_or_else(|| invalid("Invalid Fabric loader dependency"))
-                })
-                .collect::<Result<Vec<_>>>()?,
-            _ => {
-                return Err(invalid(
-                    "The output mod does not declare a Fabric loader target",
-                ));
-            }
-        };
-        if crate::content::modcompat::satisfies(target, &alternatives, loader_version) != Some(true)
-        {
-            return Err(invalid(format!(
-                "The output mod does not declare compatibility with Fabric loader {loader_version}"
-            )));
-        }
-        Ok(())
+        self.verify_output(bytes, edited, minecraft, target, Some(loader_version))
     }
     /// Verify additional provenance that the build alone cannot prove for a reconstructed JAR.
     pub fn check_gradle_artifact(
@@ -745,8 +830,33 @@ impl JavaProject {
         edited: &[SourcePreview],
         minecraft: &str,
     ) -> Result<()> {
+        self.verify_output(bytes, edited, minecraft, self.loader, None)
+    }
+    fn verify_output(
+        &self,
+        bytes: &[u8],
+        edited: &[SourcePreview],
+        minecraft: &str,
+        target: Loader,
+        loader_version: Option<&str>,
+    ) -> Result<()> {
         let entries = jar_entries(bytes)?;
-        validate_artifact(&entries, &self.id, minecraft)?;
+        descriptors::verify(
+            &entries,
+            &self.id,
+            minecraft,
+            target,
+            loader_version,
+            self.loader != target,
+        )?;
+        if edited.iter().any(|f| {
+            source_unit(&f.path) && source_root(&f.path).is_some_and(|(set, _, _)| set != "test")
+        }) && !entries.keys().any(|n| n.ends_with(".class"))
+        {
+            return Err(invalid(
+                "Build produced no bytecode for the reviewed source project",
+            ));
+        }
         if self.gradle_project {
             return Ok(());
         }
@@ -804,7 +914,7 @@ fn generated_dir(path: &str) -> bool {
         )
     })
 }
-/// Import a selected Fabric Gradle folder or source ZIP as data. Never follows links, imports an
+/// Import a selected single-mod Gradle folder or source ZIP as data. Never follows links, imports an
 /// account home or build cache, or interprets settings, wrapper or build logic on the host.
 pub fn import_gradle_project(root: &std::path::Path) -> Result<JavaProject> {
     use crate::error::IoContext;
@@ -956,37 +1066,45 @@ fn import_gradle_archive(bytes: &[u8]) -> Result<JavaProject> {
             .collect(),
     )
 }
-fn project_from_inputs(inputs: BTreeMap<String, Vec<u8>>) -> Result<JavaProject> {
-    let mut descriptors = inputs.iter().filter(|(name, _)| {
-        source_root(name).is_some_and(|(set, kind, file)| {
-            set != "test" && kind == "resources" && file == "fabric.mod.json"
-        })
-    });
-    let (descriptor, bytes) = descriptors.next().ok_or_else(|| {
-        invalid("No Fabric descriptor in the project's Gradle resource directories")
-    })?;
-    if descriptors.next().is_some() {
-        return Err(invalid(
-            "Multiple Fabric mods in this project: choose the module for the mod you want to port",
-        ));
-    }
-    let properties: BTreeMap<_, _> = inputs
-        .get("gradle.properties")
-        .and_then(|v| std::str::from_utf8(v).ok())
+fn gradle_properties(contents: Option<&str>) -> BTreeMap<String, String> {
+    contents
         .into_iter()
         .flat_map(str::lines)
         .filter_map(|l| l.trim().split_once('='))
-        .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()))
-        .collect();
-    if bytes.len() > MAX_FILE_BYTES {
-        return Err(invalid("Fabric descriptor is too large"));
+        .map(|(k, v)| (k.trim().into(), v.trim().into()))
+        .collect()
+}
+fn descriptor_path<'a>(paths: impl Iterator<Item = &'a str>) -> Result<(&'a str, &'a str)> {
+    let mut choices = paths.filter_map(|p| descriptors::source_name(p).map(|name| (p, name)));
+    let chosen=choices.next().ok_or_else(|| invalid("No supported loader descriptor in the project's Gradle resource or template directories"))?;
+    if choices.next().is_some() {
+        return Err(invalid(
+            "Multiple mod descriptors: choose the module for the mod you want to port",
+        ));
     }
-    let mut project = project_metadata(
-        serde_json::from_slice(bytes)?,
-        descriptor,
-        true,
-        &properties,
-    )?;
+    Ok(chosen)
+}
+fn project_from_inputs(inputs: BTreeMap<String, Vec<u8>>) -> Result<JavaProject> {
+    let (descriptor, relative) = descriptor_path(inputs.keys().map(String::as_str))?;
+    let properties = gradle_properties(
+        inputs
+            .get("gradle.properties")
+            .and_then(|v| std::str::from_utf8(v).ok()),
+    );
+    let (loader, metadata) = descriptors::parse(relative, &inputs[descriptor], &properties)?;
+    let mut project = project_metadata(loader, metadata, descriptor, true, &properties)?;
+    if matches!(loader, Loader::Forge | Loader::NeoForge) {
+        let mut candidates = inputs.iter().filter_map(|(path, bytes)| {
+            let (_, kind, rel) = source_root(path)?;
+            let text = std::str::from_utf8(bytes).ok()?;
+            (kind == "java" && text.contains("@Mod("))
+                .then(|| rel.strip_suffix(".java").map(|name| name.replace('/', ".")))
+                .flatten()
+        });
+        if let (Some(c), None) = (candidates.next(), candidates.next()) {
+            project.entrypoint = c;
+        }
+    }
     for (path, data) in inputs {
         project.add_input(path, data)?;
     }
@@ -1003,62 +1121,13 @@ fn valid_target(t: &str) -> bool {
 }
 /// Check an actual JAR by content, not by a successful process exit or a filename in build/libs.
 pub fn verify_gradle_artifact(bytes: &[u8], expected_id: &str, minecraft: &str) -> Result<()> {
-    validate_artifact(&jar_entries(bytes)?, expected_id, minecraft)
+    // Compatibility API: callers which have a selected loader should use check_gradle_artifact_for.
+    let entries = jar_entries(bytes)?;
+    let (path, raw) = descriptors::sole_descriptor(&entries)?;
+    let (loader, _) = descriptors::parse(path, raw, &BTreeMap::new())?;
+    descriptors::verify(&entries, expected_id, minecraft, loader, None, false)
 }
-fn validate_artifact(
-    entries: &BTreeMap<String, Vec<u8>>,
-    expected_id: &str,
-    minecraft: &str,
-) -> Result<()> {
-    let raw = entries
-        .get("fabric.mod.json")
-        .ok_or_else(|| invalid("Build output is not a Fabric mod"))?;
-    if raw.len() > MAX_FILE_BYTES {
-        return Err(invalid("Fabric descriptor is too large"));
-    }
-    let m: serde_json::Value = serde_json::from_slice(raw)?;
-    if !valid_mod_id(expected_id)
-        || !valid_target(minecraft)
-        || m["schemaVersion"].as_u64() != Some(1)
-        || m["id"].as_str() != Some(expected_id)
-        || m["version"]
-            .as_str()
-            .is_none_or(|s| s.is_empty() || s.contains("${"))
-    {
-        return Err(invalid(
-            "Build output has the wrong mod identity or an unexpanded descriptor",
-        ));
-    }
-    let requirement = &m["depends"]["minecraft"];
-    let alternatives: Vec<String> = match requirement {
-        serde_json::Value::String(v) => vec![v.clone()],
-        serde_json::Value::Array(v) => v
-            .iter()
-            .map(|s| {
-                s.as_str()
-                    .map(str::to_owned)
-                    .ok_or_else(|| invalid("Invalid Minecraft dependency"))
-            })
-            .collect::<Result<_>>()?,
-        _ => {
-            return Err(invalid(
-                "The output mod does not declare a Minecraft target",
-            ));
-        }
-    };
-    if !alternatives
-        .iter()
-        .any(|v| v == minecraft || v.strip_prefix('=') == Some(minecraft))
-        && crate::content::modcompat::satisfies(
-            crate::content::Loader::Fabric,
-            &alternatives,
-            minecraft,
-        ) != Some(true)
-    {
-        return Err(invalid(format!(
-            "The output mod does not declare compatibility with Minecraft {minecraft}"
-        )));
-    }
+fn verify_json_resources(entries: &BTreeMap<String, Vec<u8>>, m: &serde_json::Value) -> Result<()> {
     let mut checked_classes = BTreeSet::new();
     let mut class = |name: &str| -> Result<()> {
         if !checked_classes.insert(name.to_owned()) {
@@ -1200,6 +1269,17 @@ fn validate_artifact(
 // Validate the class name and the framing of the class/member tables without loading the class.
 // This is a structural artifact check, not a JVM verifier or a game test.
 fn class_matches(bytes: &[u8], file: &str) -> bool {
+    class_matches_mod(bytes, file, None)
+}
+fn class_matches_mod(bytes: &[u8], file: &str, wanted: Option<(&[u8], &[u8])>) -> bool {
+    inspect_class(bytes, file, wanted, |_| {})
+}
+fn inspect_class<'a>(
+    bytes: &'a [u8],
+    file: &str,
+    wanted: Option<(&[u8], &[u8])>,
+    mut parent: impl FnMut(&'a [u8]),
+) -> bool {
     fn take<'a>(buf: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
         let (val, rest) = buf.split_at_checked(n)?;
         *buf = rest;
@@ -1216,7 +1296,57 @@ fn class_matches(bytes: &[u8], file: &str) -> bool {
         }
         Some(())
     }
-    let parse = || -> Option<bool> {
+    // JVM 4.7.16: inspect the annotation on the class itself, not incidental strings or
+    // an annotation on a field. Unknown tags and excessive nesting cannot establish proof.
+    fn value<'a>(b: &mut &[u8], names: &[Option<&'a [u8]>], depth: u8) -> Option<Option<&'a [u8]>> {
+        if depth > 32 {
+            return None;
+        }
+        match take(b, 1)?[0] {
+            b's' => Some(Some((*names.get(short(b)?)?)?)),
+            b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b'c' => {
+                short(b)?;
+                Some(None)
+            }
+            b'e' => {
+                take(b, 4)?;
+                Some(None)
+            }
+            b'@' => {
+                annotation(b, names, None, depth + 1)?;
+                Some(None)
+            }
+            b'[' => {
+                for _ in 0..short(b)? {
+                    value(b, names, depth + 1)?;
+                }
+                Some(None)
+            }
+            _ => None,
+        }
+    }
+    fn annotation(
+        b: &mut &[u8],
+        names: &[Option<&[u8]>],
+        wanted: Option<(&[u8], &[u8])>,
+        depth: u8,
+    ) -> Option<bool> {
+        let ty = *names.get(short(b)?)?;
+        let mut hit = false;
+        for _ in 0..short(b)? {
+            let key = *names.get(short(b)?)?;
+            let v = value(b, names, depth)?;
+            if let Some((annotation, id)) = wanted
+                && ty == Some(annotation)
+                && key == Some(b"value")
+                && v == Some(id)
+            {
+                hit = true;
+            }
+        }
+        Some(hit)
+    }
+    let mut parse = || -> Option<bool> {
         let mut b = bytes;
         if take(&mut b, 4)? != b"\xca\xfe\xba\xbe" {
             return Some(false);
@@ -1255,9 +1385,13 @@ fn class_matches(bytes: &[u8], file: &str) -> bool {
         }
         take(&mut b, 2)?;
         let this = short(&mut b)?;
-        take(&mut b, 2)?; // super_class
-        let interfaces = short(&mut b)?;
-        take(&mut b, 2 * interfaces)?;
+        let superclass = short(&mut b)?;
+        if superclass != 0 {
+            parent((*names.get(*idx.get(superclass)?)?)?);
+        }
+        for _ in 0..short(&mut b)? {
+            parent((*names.get(*idx.get(short(&mut b)?)?)?)?);
+        }
         for _ in 0..2 {
             // fields followed by methods
             for _ in 0..short(&mut b)? {
@@ -1265,9 +1399,23 @@ fn class_matches(bytes: &[u8], file: &str) -> bool {
                 attributes(&mut b)?;
             }
         }
-        attributes(&mut b)?;
+        let mut annotated = wanted.is_none();
+        for _ in 0..short(&mut b)? {
+            let name = short(&mut b)?;
+            let len = u32::from_be_bytes(take(&mut b, 4)?.try_into().ok()?) as usize;
+            let mut attr = take(&mut b, len)?;
+            if wanted.is_some() && names.get(name) == Some(&Some(b"RuntimeVisibleAnnotations")) {
+                for _ in 0..short(&mut attr)? {
+                    annotated |= annotation(&mut attr, &names, wanted, 0)?;
+                }
+                if !attr.is_empty() {
+                    return None;
+                }
+            }
+        }
         Some(
-            b.is_empty()
+            annotated
+                && b.is_empty()
                 && names
                     .get(*idx.get(this)?)?
                     .as_ref()
@@ -1287,8 +1435,24 @@ fn valid_mod_id(id: &str) -> bool {
 
 /// Create an explicitly owned starter with a mod-specific package and identity.
 pub fn create_project(id: &str, name: &str) -> Result<JavaProject> {
+    named_starter(id, name, None)
+}
+pub fn create_project_for(
+    loader: Loader,
+    id: &str,
+    name: &str,
+    minecraft: &str,
+    loader_version: &str,
+) -> Result<JavaProject> {
+    named_starter(id, name, Some((loader, minecraft, loader_version)))
+}
+fn named_starter(
+    id: &str,
+    name: &str,
+    target: Option<(Loader, &str, &str)>,
+) -> Result<JavaProject> {
     if !valid_mod_id(id) {
-        return Err(invalid("Invalid Fabric mod id"));
+        return Err(invalid("Invalid mod ID"));
     }
     if name.trim().is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
         return Err(invalid("Mod name must be 1–80 printable characters"));
@@ -1302,36 +1466,64 @@ pub fn create_project(id: &str, name: &str) -> Result<JavaProject> {
         }
     }
     let package = format!("workshop.{package_suffix}");
-    let entrypoint = format!("{package}.Example");
-    starter(id, name, &package, &entrypoint)
+    starter(id, name, &package, target)
 }
 
 /// Create a new, explicitly owned starter, unrelated to any imported mod.
 pub fn new_project() -> JavaProject {
-    starter(
-        "workshop_example",
-        "Workshop Example",
-        "workshop",
-        "workshop.Example",
-    )
-    .expect("valid built-in Fabric descriptor")
+    starter("workshop_example", "Workshop Example", "workshop", None)
+        .expect("valid built-in Fabric descriptor")
 }
-fn starter(id: &str, name: &str, package: &str, entrypoint: &str) -> Result<JavaProject> {
-    let metadata = serde_json::json!({
-        "schemaVersion": 1, "id": id, "version": "1.0.0", "name": name, "environment": "*",
-        "entrypoints": {"main": [entrypoint]}, "depends": {"fabricloader": "*", "minecraft":"*"}
-    });
-    let descriptor = serde_json::to_string_pretty(&metadata)?;
-    let mut project = project_metadata(metadata, FABRIC_DESCRIPTOR, false, &BTreeMap::new())?;
+fn starter(
+    id: &str,
+    name: &str,
+    package: &str,
+    target: Option<(Loader, &str, &str)>,
+) -> Result<JavaProject> {
+    let entrypoint = format!("{package}.Example");
+    let (loader, metadata, path) = if let Some((loader, mc, lv)) = target {
+        let path = format!(
+            "src/main/resources/{}",
+            descriptors::native_path(loader, mc)
+        );
+        (
+            loader,
+            descriptors::for_target(
+                loader,
+                id,
+                name,
+                (
+                    "1.0.0",
+                    &serde_json::Value::String("All Rights Reserved".into()),
+                ),
+                &entrypoint,
+                mc,
+                lv,
+            )?,
+            path,
+        )
+    } else {
+        (
+            Loader::Fabric,
+            serde_json::json!({"schemaVersion":1,"id":id,"name":name,"version":"1.0.0","entrypoints":{"main":[entrypoint]},"environment":"*","depends":{"minecraft":"*","fabricloader":"*"}}),
+            FABRIC_DESCRIPTOR.to_owned(),
+        )
+    };
+    let descriptor = descriptors::encode(loader, &metadata)?;
+    let body=match loader{
+        Loader::Fabric=>"import net.fabricmc.api.ModInitializer;\n\npublic class Example implements ModInitializer {\n    @Override public void onInitialize() {}\n}\n".to_owned(),
+        Loader::Quilt=>"import org.quiltmc.loader.api.ModContainer;\nimport org.quiltmc.loader.api.entrypoint.PreLaunchEntrypoint;\n\npublic class Example implements PreLaunchEntrypoint {\n    @Override public void onPreLaunch(ModContainer mod) {}\n}\n".to_owned(),
+        Loader::Forge|Loader::NeoForge=>{let annotation=if loader==Loader::Forge {"net.minecraftforge.fml.common.Mod"}else{"net.neoforged.fml.common.Mod"};format!("import {annotation};\n\n@Mod(\"{id}\")\npublic class Example {{\n    public Example() {{}}\n}}\n")}
+    };
+    let mut project = project_metadata(loader, metadata, &path, false, &BTreeMap::new())?;
+    project.entrypoint = entrypoint;
     project.sources = vec![
         SourcePreview {
             path: format!("src/main/java/{}/Example.java", package.replace('.', "/")),
-            content: format!(
-                "package {package};\n\nimport net.fabricmc.api.ModInitializer;\n\npublic class Example implements ModInitializer {{\n    @Override public void onInitialize() {{}}\n}}\n"
-            ),
+            content: format!("package {package};\n\n{body}"),
         },
         SourcePreview {
-            path: FABRIC_DESCRIPTOR.into(),
+            path,
             content: descriptor,
         },
     ];

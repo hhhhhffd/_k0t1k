@@ -375,6 +375,340 @@ fn artifact_loader_check_uses_output_descriptor_and_fails_closed() {
     );
 }
 
+// An actual class-file annotation table, including a lookalike annotation constant when the
+// table is disabled. Artifact checks must not accept a string found somewhere in bytecode.
+fn fml_class(name: &str, annotation: &str, id: &str, annotated: bool) -> Vec<u8> {
+    fn short(out: &mut Vec<u8>, n: u16) {
+        out.extend(n.to_be_bytes());
+    }
+    fn utf(out: &mut Vec<u8>, s: &str) {
+        out.push(1);
+        short(out, s.len() as u16);
+        out.extend_from_slice(s.as_bytes());
+    }
+    let mut v = vec![0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 61, 0, 14];
+    utf(&mut v, name);
+    v.push(7);
+    short(&mut v, 1);
+    utf(&mut v, "java/lang/Object");
+    v.push(7);
+    short(&mut v, 3);
+    for s in [
+        "RuntimeVisibleAnnotations",
+        annotation,
+        "value",
+        id,
+        "<init>",
+        "()V",
+        "Code",
+    ] {
+        utf(&mut v, s);
+    }
+    v.push(12);
+    short(&mut v, 9);
+    short(&mut v, 10);
+    v.push(10);
+    short(&mut v, 4);
+    short(&mut v, 12);
+    for s in [0x21, 2, 4, 0, 0, 1, 1, 9, 10, 1, 11] {
+        short(&mut v, s);
+    } // class + one public constructor
+    v.extend(17u32.to_be_bytes());
+    v.extend([0, 1, 0, 1, 0, 0, 0, 5, 0x2a, 0xb7, 0, 13, 0xb1, 0, 0, 0, 0]);
+    short(&mut v, annotated as u16);
+    if annotated {
+        short(&mut v, 5);
+        v.extend(11u32.to_be_bytes());
+        for s in [1, 6, 1, 7] {
+            short(&mut v, s);
+        }
+        v.push(b's');
+        short(&mut v, 8);
+    }
+    v
+}
+
+#[test]
+fn native_starters_and_jar_import_match_each_loader_and_version() {
+    use k0t1k_core::content::Loader::*;
+    for (loader, mc, lv, descriptor, marker, ann) in [
+        (
+            Fabric,
+            "1.21.1",
+            "0.16.10",
+            "fabric.mod.json",
+            "net.fabricmc.api.ModInitializer",
+            "",
+        ),
+        (
+            Quilt,
+            "1.20.1",
+            "0.26.3",
+            "quilt.mod.json",
+            "org.quiltmc.loader.api.entrypoint.PreLaunchEntrypoint",
+            "",
+        ),
+        (
+            Forge,
+            "1.20.1",
+            "47.2.0",
+            "META-INF/mods.toml",
+            "net.minecraftforge.fml.common.Mod",
+            "Lnet/minecraftforge/fml/common/Mod;",
+        ),
+        (
+            NeoForge,
+            "1.20.4",
+            "20.4.253",
+            "META-INF/mods.toml",
+            "net.neoforged.fml.common.Mod",
+            "Lnet/neoforged/fml/common/Mod;",
+        ),
+        (
+            NeoForge,
+            "1.21.1",
+            "21.1.267",
+            "META-INF/neoforge.mods.toml",
+            "net.neoforged.fml.common.Mod",
+            "Lnet/neoforged/fml/common/Mod;",
+        ),
+    ] {
+        let p = java_workshop::create_project_for(loader, "native_example", "Display Name", mc, lv)
+            .unwrap();
+        assert_eq!(p.loader, loader);
+        let files = p.initial_sources_for(mc, loader, lv).unwrap();
+        assert!(
+            files
+                .iter()
+                .any(|f| f.path.ends_with(".java") && f.content.contains(marker))
+        );
+        let tree = p.workspace_files_for(&files, mc, loader).unwrap();
+        let data = &tree[&format!("src/main/resources/{descriptor}")];
+        let internal = p.entrypoint.replace('.', "/");
+        let class = format!("{internal}.class");
+        let pack = |b: &[u8]| jar(&[(descriptor, data), (&class, b), ("LICENSE", b"Notice")]);
+        let b = if ann.is_empty() {
+            minimal_class(&internal)
+        } else {
+            fml_class(&internal, ann, "native_example", true)
+        };
+        let output = pack(&b);
+        p.check_gradle_artifact_for(&output, &files, mc, loader, lv)
+            .unwrap();
+        let imported = java_workshop::inspect_jar(&output).unwrap();
+        assert_eq!(imported.loader, loader);
+        assert_eq!(imported.entrypoint, p.entrypoint);
+        assert!(imported.supports_loader(loader, lv));
+        assert!(
+            p.check_gradle_artifact_for(&output, &files, mc, loader, "0.0.1")
+                .is_err()
+        );
+        assert!(
+            p.check_gradle_artifact_for(&output, &files, "1.19.4", loader, lv)
+                .is_err()
+        );
+        for other in [Fabric, Quilt, Forge, NeoForge]
+            .into_iter()
+            .filter(|l| *l != loader)
+        {
+            assert!(
+                p.check_gradle_artifact_for(&output, &files, mc, other, lv)
+                    .is_err()
+            );
+        }
+        if !ann.is_empty() {
+            for bad in [
+                fml_class(&internal, ann, "other_id", true),
+                fml_class(&internal, ann, "native_example", false),
+                fml_class(&internal, "Lsome/other/Mod;", "native_example", true),
+            ] {
+                assert!(
+                    p.check_gradle_artifact_for(&pack(&bad), &files, mc, loader, lv)
+                        .is_err()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_loader_port_keeps_code_assets_license_and_can_restore_the_original_descriptor() {
+    use k0t1k_core::content::Loader::*;
+    let original = java_workshop::inspect_jar(&jar(&[
+        ("fabric.mod.json", MIXIN_MOD),
+        (
+            "src/main/java/demo/Main.java",
+            b"package demo; class Main { int keep = 27; }",
+        ),
+        ("LICENSE", b"Notice"),
+        ("assets/demo/icon.png", b"\0image"),
+    ]))
+    .unwrap();
+    let initial = original
+        .initial_sources_for("1.20.1", Forge, "47.2.0")
+        .unwrap();
+    let files = original
+        .workspace_files_for(&initial, "1.20.1", Forge)
+        .unwrap();
+    assert!(!files.contains_key("src/main/resources/fabric.mod.json"));
+    assert_eq!(files["gradle/workshop-origin/fabric.json"], MIXIN_MOD);
+    assert!(files.contains_key("src/main/resources/META-INF/mods.toml"));
+    assert_eq!(
+        files["src/main/java/demo/Main.java"],
+        b"package demo; class Main { int keep = 27; }"
+    );
+    assert_eq!(files["src/main/resources/LICENSE"], b"Notice");
+    assert_eq!(files["src/main/resources/assets/demo/icon.png"], b"\0image");
+    let restored = original
+        .retarget_descriptors(
+            &java_workshop::SourceSet::new(initial).unwrap(),
+            Forge,
+            Fabric,
+            "1.21.1",
+            "0.16.10",
+        )
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_str(
+        restored
+            .content("src/main/resources/fabric.mod.json")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json["mixins"][0]["config"], "demo.mixins.json");
+    assert_eq!(json["depends"]["minecraft"], "1.21.1");
+    assert!(
+        restored
+            .content("src/main/resources/META-INF/mods.toml")
+            .is_none()
+    );
+    assert!(
+        restored
+            .content("gradle/workshop-origin/forge.toml")
+            .is_some()
+    );
+}
+
+#[test]
+fn ports_read_the_reviewed_metadata_and_keep_shared_mixin_and_license_declarations() {
+    use k0t1k_core::content::Loader::*;
+    let p = java_workshop::inspect_jar(&jar(&[("fabric.mod.json", MIXIN_MOD)])).unwrap();
+    let mut sources =
+        java_workshop::SourceSet::new(p.initial_sources_for("1.20.1", Fabric, "0.16.2").unwrap())
+            .unwrap();
+    let path = "src/main/resources/fabric.mod.json";
+    let mut m: serde_json::Value = serde_json::from_str(sources.content(path).unwrap()).unwrap();
+    m["license"] = serde_json::json!(["MIT", "Apache-2.0"]);
+    m["version"] = "1.3.0".into();
+    m["name"] = "Reviewed name".into();
+    sources
+        .apply(vec![SourcePreview {
+            path: path.into(),
+            content: m.to_string(),
+        }])
+        .unwrap();
+    let quilt = p
+        .retarget_descriptors(&sources, Fabric, Quilt, "1.20.1", "0.26.3")
+        .unwrap();
+    let q: serde_json::Value =
+        serde_json::from_str(quilt.content("src/main/resources/quilt.mod.json").unwrap()).unwrap();
+    assert_eq!(q["quilt_loader"]["metadata"]["license"], m["license"]);
+    assert_eq!(q["quilt_loader"]["metadata"]["name"], "Reviewed name");
+    assert_eq!(q["quilt_loader"]["version"], "1.3.0");
+    assert_eq!(q["mixin"][0]["config"], "demo.mixins.json");
+    assert_eq!(q["access_widener"], "demo.accesswidener");
+    assert_eq!(q["quilt_loader"]["jars"][0], "META-INF/jars/support.jar");
+    let forge = p
+        .retarget_descriptors(&sources, Fabric, Forge, "1.20.1", "47.2.0")
+        .unwrap();
+    let f: toml::Table = toml::from_str(
+        forge
+            .content("src/main/resources/META-INF/mods.toml")
+            .unwrap(),
+    )
+    .unwrap();
+    let license = f["license"].as_str().unwrap();
+    assert!(license.contains("MIT") && license.contains("Apache-2.0"));
+}
+
+#[test]
+fn renaming_a_fabric_descriptor_is_not_a_ported_quilt_entrypoint() {
+    use k0t1k_core::content::Loader::{Fabric, Quilt};
+    let p = java_workshop::create_project_for(Fabric, "sample_mod", "Sample", "1.20.1", "0.16.2")
+        .unwrap();
+    let reviewed = p.initial_sources_for("1.20.1", Quilt, "0.26.3").unwrap();
+    let files = p.workspace_files_for(&reviewed, "1.20.1", Quilt).unwrap();
+    let internal = p.entrypoint.replace('.', "/");
+    let file = format!("{internal}.class");
+    let validate = |class: &[u8]| {
+        p.check_gradle_artifact_for(
+            &jar(&[
+                (
+                    "quilt.mod.json",
+                    &files["src/main/resources/quilt.mod.json"],
+                ),
+                (&file, class),
+            ]),
+            &reviewed,
+            "1.20.1",
+            Quilt,
+            "0.26.3",
+        )
+    };
+    let plain = minimal_class(&internal);
+    assert!(validate(&plain).is_err());
+    let with_interface = |name: &str| {
+        let mut bytes = plain[..plain.len() - 14].to_vec();
+        bytes[9] = 7;
+        bytes.push(1);
+        bytes.extend((name.len() as u16).to_be_bytes());
+        bytes.extend(name.bytes());
+        bytes.extend([7, 0, 5]);
+        for v in [0x21u16, 2, 4, 1, 6, 0, 0, 0] {
+            bytes.extend(v.to_be_bytes());
+        }
+        bytes
+    };
+    assert!(validate(&with_interface("net/fabricmc/api/ModInitializer")).is_err());
+    assert!(
+        validate(&with_interface(
+            "org/quiltmc/loader/api/entrypoint/PreLaunchEntrypoint"
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn imports_neoforge_template_without_evaluating_gradle_and_rejects_ambiguous_projects() {
+    use k0t1k_core::content::Loader;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("src/main/templates/META-INF");
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(root.path().join("build.gradle"), "// authored").unwrap();
+    std::fs::write(
+        root.path().join("gradle.properties"),
+        "mod_id=example\nmod_version=1.0.0\nmod_name=Template\n",
+    )
+    .unwrap();
+    let source = "license='MIT'\n[[mods]]\nmodId='${mod_id}'\ndisplayName='${mod_name}'\nversion='${mod_version}'\n[[dependencies.${mod_id}]]\nmodId='neoforge'\ntype='required'\nversionRange='[21,)'\n";
+    std::fs::write(path.join("neoforge.mods.toml"), source).unwrap();
+    let project = java_workshop::import_gradle_project(root.path()).unwrap();
+    assert_eq!(project.loader, Loader::NeoForge);
+    assert_eq!(project.id, "example");
+    assert_eq!(project.name, "Template");
+    let files = project
+        .initial_sources_for("1.21.1", Loader::NeoForge, "21.1.267")
+        .unwrap();
+    let tree = project
+        .workspace_files_for(&files, "1.21.1", Loader::NeoForge)
+        .unwrap();
+    assert_eq!(
+        tree["src/main/templates/META-INF/neoforge.mods.toml"],
+        source.as_bytes()
+    );
+    let ambiguity = jar(&[("fabric.mod.json", METADATA), ("quilt.mod.json", b"{}")]);
+    assert!(java_workshop::inspect_jar(&ambiguity).is_err());
+}
+
 #[test]
 fn bytecode_only_is_explicit_and_cannot_build_without_sources() {
     let bytes = jar(&[
