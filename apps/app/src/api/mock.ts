@@ -65,6 +65,7 @@ import type {
 } from './types'
 import { CLIENT_UIDS, COMPONENT_MINECRAFT, LOADER_UIDS } from './types'
 import { installTestHook, pluginCommand, type PluginMockContext } from './mockPlugins'
+import type { ChatSession, SessionData } from './chatSessions'
 
 type Args = Record<string, unknown>
 const listeners = new Map<string, Set<(payload: unknown) => void>>()
@@ -634,11 +635,76 @@ let ollamaCloudConnected = false
 const aiBinding = (provider: AiProvider, endpoint: string) => provider === 'gemini'
   ? endpoint.replace(/\/models\/[^/]+:generateContent$/, '/models/{model}:generateContent') : endpoint
 
+// Chat mock data is separate from real launcher data and survives browser reloads.
+type MockSession = Omit<ChatSession, 'sourceAvailable'> & { process: string | null }
+const chatKey = 'k0t1k.mock.chat-sessions.v1'
+const chatProcess = crypto.randomUUID()
+let mockActiveWorkshopSession: string | null = null
+const chatRecords = (): MockSession[] => {
+  const raw = localStorage.getItem(chatKey)
+  if (raw === null) return []
+  const parsed: unknown = JSON.parse(raw)
+  if (!Array.isArray(parsed)) throw new Error('Corrupt mock chat sessions')
+  return parsed as MockSession[]
+}
+const validChatSource = (source: unknown, live: boolean) => typeof source === 'string' && (/^archive:[a-zA-Z0-9_-]{1,80}$/.test(source) || (live && /^live:(0|[1-9][0-9]*)$/.test(source) && BigInt(source.slice(5)) <= 18446744073709551615n))
+const chatView = (record: MockSession): ChatSession => {
+  const { process, ...session } = record
+  return clone({ ...session, sourceAvailable: !session.source?.startsWith('live:') || process === chatProcess })
+}
+const chatWrite = (records: MockSession[]) => localStorage.setItem(chatKey, JSON.stringify(records))
+const checkChat = (record: MockSession) => {
+  if (new TextEncoder().encode(record.title).length > 512 || new TextEncoder().encode(record.data.draft).length > 1024 * 1024) throw new Error('Chat title or draft is too large')
+  if ((record.kind === 'workshop' && (record.source !== null || record.data.messages.length !== 0)) || (record.kind === 'crash' && !validChatSource(record.source, true))) throw new Error('Invalid chat session kind, source or workshop messages')
+  if (record.data.attachmentSource !== null && !validChatSource(record.data.attachmentSource, false)) throw new Error('Attachment source must be a stable archive source')
+  for (const turn of record.data.messages) for (const item of turn.attachments ?? []) {
+    if (!item.name || new TextEncoder().encode(item.name).length > 512 || /[\/\\:\u0000-\u001f\u007f]/.test(item.name)) throw new Error('Invalid attachment name')
+  }
+  if (new TextEncoder().encode(JSON.stringify(record)).length > 16 * 1024 * 1024) throw new Error('Chat session exceeds 16 MiB; remove some messages before saving')
+}
+
 // ---- command table ----
 async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Record<string, string>): Promise<unknown> {
   await sleep(60)
   const a: Args = input instanceof Uint8Array ? {} : input
   switch (cmd) {
+    case 'chat_session_list': return chatRecords().map(({ id, kind, source, title, updatedAt }) => ({ id, kind, source, title, updatedAt })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    case 'chat_session_create': {
+      const kind = a.kind as MockSession['kind']
+      if (kind !== 'workshop' && kind !== 'crash') throw new Error('Invalid chat session kind')
+      const source = a.source as string | null
+      const record: MockSession = { id: crypto.randomUUID(), kind, source, title: a.title as string, updatedAt: new Date().toISOString(), revision: 0, process: source?.startsWith('live:') ? chatProcess : null, data: { draft: '', messages: [], selected: null, attachmentSource: null, target: null } }
+      checkChat(record)
+      const records = chatRecords(); records.push(record); chatWrite(records)
+      return chatView(record)
+    }
+    case 'chat_session_load': {
+      const record = chatRecords().find((r) => r.id === a.id)
+      if (!record) throw new Error('Chat session not found')
+      return chatView(record)
+    }
+    case 'chat_session_save': {
+      const records = chatRecords(); const index = records.findIndex((r) => r.id === a.id)
+      if (index < 0) throw new Error('Chat session not found')
+      const previous = records[index]!
+      if (previous.revision !== a.revision) throw new Error('Chat session changed; reload before saving')
+      const record = { ...previous, revision: previous.revision + 1, data: clone(a.data as SessionData), title: a.title as string, updatedAt: new Date().toISOString() }
+      checkChat(record); records[index] = record; chatWrite(records)
+      return chatView(record)
+    }
+    case 'java_workshop_activate': {
+      const id = a.sessionId as string | null
+      if (id !== null && !chatRecords().some((r) => r.id === id && r.kind === 'workshop')) throw new Error('Workshop session not found')
+      mockActiveWorkshopSession = id
+      return null
+    }
+    case 'chat_session_remove': {
+      if (mockActiveWorkshopSession === a.id) throw new Error('Deactivate the workshop session before deleting it')
+      const records = chatRecords(); const index = records.findIndex((r) => r.id === a.id)
+      if (index < 0) throw new Error('Chat session not found')
+      if (records[index]!.revision !== a.revision) throw new Error('Chat session changed; reload before deleting')
+      records.splice(index, 1); chatWrite(records); return undefined
+    }
     case 'get_ai_settings': return aiSettingsView()
     case 'list_ai_models': {
       if (aiSettings.provider !== 'ollama' && !aiSettings.hasKey && !aiSettings.openaiConnected) throw new Error('AI credentials are not configured')

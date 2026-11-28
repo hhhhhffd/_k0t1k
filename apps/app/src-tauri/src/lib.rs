@@ -5,6 +5,7 @@ mod ai_modpack;
 mod ai_ollama;
 mod ai_openai;
 mod clients;
+mod chat_sessions;
 mod cmdline;
 mod content;
 mod customization;
@@ -126,6 +127,11 @@ pub fn run() {
             ai::ai_test_connection,
             ai::crash_chat::prepare_crash_chat,
             ai::crash_chat::send_crash_chat,
+            chat_sessions::chat_session_list,
+            chat_sessions::chat_session_create,
+            chat_sessions::chat_session_load,
+            chat_sessions::chat_session_save,
+            chat_sessions::chat_session_remove,
             crash_archive::list_crash_archive,
             crash_archive::get_crash_archive,
             crash_archive::import_existing_crashes,

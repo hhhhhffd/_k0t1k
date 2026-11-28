@@ -24,6 +24,7 @@ dirs = "7"
 discord-rich-presence = "1.1"
 flate2 = "1"
 tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false, features = ["deflate", "unreserved"] }
 chrono = "0.4"
 tauri = { version = "2.12", features = ["tray-icon", "protocol-asset"] }

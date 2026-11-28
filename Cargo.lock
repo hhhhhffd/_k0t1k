@@ -3548,6 +3548,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid 1.29.0",
  "windows",
  "windows-sys 0.61.2",
  "zip",

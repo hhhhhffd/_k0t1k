@@ -225,7 +225,7 @@ fn legacy_crash_archive(dir: &Path) -> bool {
 
 /// Optional launcher data is considered only inside the actual data root, never merely beside an exe.
 pub fn owned_data_entries(data_root: &Path) -> Vec<PathBuf> {
-    ["plugins", "crash-archive"].iter().map(|name| data_root.join(name)).filter(|dir| {
+    ["plugins", "crash-archive", "chat-sessions"].iter().map(|name| data_root.join(name)).filter(|dir| {
         let Ok(metadata) = std::fs::symlink_metadata(dir) else { return false };
         if !metadata.is_dir() || metadata.file_type().is_symlink() { return false; }
         let marker = dir.join(OWNED_MARKER);
@@ -578,6 +578,8 @@ mod tests {
         create_owned_directory(&plugins).unwrap();
         let archive = data.join("crash-archive");
         create_owned_directory(&archive).unwrap();
+        let sessions = data.join("chat-sessions");
+        create_owned_directory(&sessions).unwrap();
         let foreign = exe_dir.join("plugins");
         create_owned_directory(&foreign).unwrap();
         let exe = exe_dir.join("launcher.exe");
@@ -586,6 +588,7 @@ mod tests {
         let plan = RemovalPlan::new(&data, &exe, &[], &known).unwrap();
         assert!(plan.entries.contains(&plugins));
         assert!(plan.entries.contains(&archive));
+        assert!(plan.entries.contains(&sessions));
         assert!(!plan.entries.contains(&foreign));
         assert!(!owned_entries(&data).contains(&plugins));
     }
