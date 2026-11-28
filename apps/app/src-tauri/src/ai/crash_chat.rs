@@ -393,6 +393,46 @@ mod tests {
         assert!(preview.files[0].kind == CrashFileKind::Log);
     }
 
+    /// Opt-in integration check against an already running local Ollama; synthetic data only.
+    #[tokio::test]
+    #[ignore = "requires K0T1K_TEST_OLLAMA_MODEL and a running local Ollama"]
+    async fn local_ollama_reads_both_crash_attachments() {
+        let model = std::env::var("K0T1K_TEST_OLLAMA_MODEL")
+            .expect("K0T1K_TEST_OLLAMA_MODEL must name an installed local model");
+        let lower = model.to_ascii_lowercase();
+        assert!(
+            !model.trim().is_empty() && !lower.contains(":cloud") && !lower.contains("-cloud"),
+            "a local model is required"
+        );
+        let endpoint = "http://127.0.0.1:11434/api/chat";
+        let dir = tempfile::tempdir().unwrap();
+        let app = state(dir.path());
+        record(dir.path(), true);
+        let mut crash = crate::crash_archive::load(dir.path(), "test").unwrap();
+        crash.crash_report = Some("ZEBRA729\n".into());
+        crash.log = "RAVEN814\n".into();
+        std::fs::write(
+            dir.path().join("crash-archive/test.json"),
+            serde_json::to_vec(&crash).unwrap(),
+        )
+        .unwrap();
+        {
+            let mut ai = app.ai.lock().unwrap();
+            ai.config = AiConfig {
+                provider: AiProvider::Ollama,
+                endpoint: endpoint.into(),
+                model: model.clone(),
+            };
+        }
+        let preview = prepare(&app, "archive:test").unwrap();
+        assert_eq!(preview.files.len(), 2);
+        let answer = send_turn(&app, "archive:test".into(), preview.files, vec![], "Repeat exactly the two uppercase marker values shown in the two attached files, and nothing else.".into(), endpoint.into(), model, "en".into()).await.unwrap();
+        assert!(
+            answer.contains("ZEBRA729") && answer.contains("RAVEN814"),
+            "model did not return both synthetic markers: {answer}"
+        );
+    }
+
     #[tokio::test]
     async fn wire_uses_only_selected_current_files_and_preserves_history() {
         let dir = tempfile::tempdir().unwrap();
