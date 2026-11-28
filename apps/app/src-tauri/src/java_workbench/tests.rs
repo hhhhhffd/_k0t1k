@@ -9,6 +9,31 @@ fn file(path: &str, content: &str) -> SourcePreview {
 }
 
 #[test]
+fn transcript_keeps_all_messages_but_model_history_is_bounded() {
+    let project = java::create_project("history_test", "History test").unwrap();
+    let kit = target::tests::kit(Loader::Fabric, "1.20.1", "0.20.1");
+    let mut draft = open_draft(project, kit, None, false).unwrap();
+    for i in 0..40 {
+        draft.note(Role::User, i.to_string());
+    }
+    assert_eq!(draft.messages.len(), 40);
+    let history = draft.history();
+    assert_eq!(history.len(), HISTORY_MESSAGES);
+    assert_eq!(history[0].content, "8");
+    assert_eq!(history[31].content, "39");
+    assert!(
+        draft
+            .ensure_transcript_capacity(MAX_TRANSCRIPT_MESSAGES - 40)
+            .is_ok()
+    );
+    assert!(
+        draft
+            .ensure_transcript_capacity(MAX_TRANSCRIPT_MESSAGES - 39)
+            .is_err()
+    );
+}
+
+#[test]
 fn changes_to_code_resources_and_build_files_stay_atomic() {
     let a = file("build.gradle", "plugins { id 'java' }");
     let b = file("src/main/resources/example.mixins.json", "{}");

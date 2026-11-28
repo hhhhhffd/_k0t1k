@@ -26,6 +26,7 @@ use crate::state::AppState;
 use crate::workshop_agent::{self, Proposal};
 
 const HISTORY_MESSAGES: usize = 32;
+const MAX_TRANSCRIPT_MESSAGES: usize = 10_000;
 const MAX_REPAIRS: usize = 2;
 const MAX_DIAGNOSTICS: usize = 24 * 1024;
 type Store<'a> = State<'a, Mutex<Desk>>;
@@ -88,17 +89,26 @@ impl Draft {
     fn pending(&self) -> bool {
         !self.changes.is_empty() || !self.deletes.is_empty()
     }
-    fn note(&mut self, role: Role, content: String) {
-        if self.messages.len() >= HISTORY_MESSAGES {
-            self.messages.remove(0);
+    fn ensure_transcript_capacity(&self, additional: usize) -> CommandResult<()> {
+        if additional > MAX_TRANSCRIPT_MESSAGES.saturating_sub(self.messages.len()) {
+            return Err(AppError::new(
+                "The project conversation has reached its message limit",
+            ));
         }
+        Ok(())
+    }
+    fn note(&mut self, role: Role, content: String) {
         self.messages.push(WorkshopMessage {
             message: Message { role, content },
             attachments: Vec::new(),
         });
     }
     fn history(&self) -> Vec<Message> {
-        self.messages.iter().map(|entry| entry.message.clone()).collect()
+        let start = self.messages.len().saturating_sub(HISTORY_MESSAGES);
+        self.messages[start..]
+            .iter()
+            .map(|entry| entry.message.clone())
+            .collect()
     }
     fn reset_proposal(&mut self) {
         self.changes.clear();
@@ -576,6 +586,7 @@ pub async fn java_workshop_ask(
     let (files, context, history, diagnostics) = {
         let mut desk = lock(&store);
         let d = desk.draft(revision)?;
+        d.ensure_transcript_capacity(2)?;
         if d.pending() {
             return Err(AppError::new("Review the pending changes first"));
         }
@@ -834,6 +845,9 @@ async fn verify_candidate(
             continue;
         }
         job.stage("Preparing a repair from the Gradle diagnostics");
+        if history.len() > HISTORY_MESSAGES {
+            history.drain(..history.len() - HISTORY_MESSAGES);
+        }
         let fix = workshop_agent::run(state, destination, model,
             "Fix the first actionable compiler or build error in the current files. Prefer editing the affected lines. Keep still-used imports, package, entrypoints and the requested behavior. Do not disable checks, remapping or dependencies to fake success.",
             &context, &history, &candidate, log.as_deref(), None, job.cancel.clone()).await;
@@ -859,6 +873,7 @@ async fn verify_candidate(
     let mut desk = lock(&store);
     job.check()?;
     let d = desk.draft(revision)?;
+    d.ensure_transcript_capacity(replies.len())?;
     for reply in replies {
         d.note(Role::Assistant, reply);
     }
