@@ -20,6 +20,7 @@ use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::watch;
 
+use crate::ai::crash_chat::{self, ApprovedCrashFiles, AttachmentInfo};
 use crate::error::{AppError, CommandResult};
 use crate::state::AppState;
 use crate::workshop_agent::{self, Proposal};
@@ -45,7 +46,7 @@ struct Draft {
     file_name: Option<String>,
     files: SourceSet,
     libraries: Libraries,
-    messages: Vec<Message>,
+    messages: Vec<WorkshopMessage>,
     changes: Vec<SourcePreview>,
     deletes: Vec<String>,
     artifact: Option<Arc<Vec<u8>>>,
@@ -53,6 +54,14 @@ struct Draft {
     candidate: Option<Arc<Vec<u8>>>,
     diagnostics: Option<String>,
 }
+#[derive(Clone, Serialize)]
+struct WorkshopMessage {
+    #[serde(flatten)]
+    message: Message,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<AttachmentInfo>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
@@ -68,7 +77,7 @@ pub struct View {
     environment: Option<WorkshopTarget>,
     dependencies: Vec<String>,
     files: Vec<SourcePreview>,
-    messages: Vec<Message>,
+    messages: Vec<WorkshopMessage>,
     proposal: Vec<SourcePreview>,
     deletes: Vec<String>,
     diagnostics: Option<String>,
@@ -83,7 +92,13 @@ impl Draft {
         if self.messages.len() >= HISTORY_MESSAGES {
             self.messages.remove(0);
         }
-        self.messages.push(Message { role, content });
+        self.messages.push(WorkshopMessage {
+            message: Message { role, content },
+            attachments: Vec::new(),
+        });
+    }
+    fn history(&self) -> Vec<Message> {
+        self.messages.iter().map(|entry| entry.message.clone()).collect()
     }
     fn reset_proposal(&mut self) {
         self.changes.clear();
@@ -551,6 +566,7 @@ pub async fn java_workshop_ask(
     model: String,
     message: String,
     include_diagnostics: bool,
+    crash: Option<ApprovedCrashFiles>,
 ) -> CommandResult<View> {
     let job = Job::begin(&store, Some(revision), "Reading and editing project files")?;
     let instruction = message.trim();
@@ -571,7 +587,7 @@ pub async fn java_workshop_ask(
         (
             d.files.clone(),
             d.context(),
-            d.messages.clone(),
+            d.history(),
             if include_diagnostics {
                 d.diagnostics.clone()
             } else {
@@ -579,6 +595,11 @@ pub async fn java_workshop_ask(
             },
         )
     };
+    let evidence = match crash {
+        Some(crash) => crash_chat::approved_evidence(&state, crash).await?,
+        None => None,
+    };
+    job.check()?;
     let Proposal {
         reply,
         changes,
@@ -592,6 +613,7 @@ pub async fn java_workshop_ask(
         &history,
         &files,
         diagnostics.as_deref(),
+        evidence.as_ref().map(|e| e.text.as_str()),
         job.cancel.clone(),
     )
     .await?;
@@ -600,6 +622,12 @@ pub async fn java_workshop_ask(
     job.check()?;
     let d = desk.draft(revision)?;
     d.note(Role::User, instruction.into());
+    if let Some(evidence) = evidence {
+        d.messages
+            .last_mut()
+            .expect("just recorded user message")
+            .attachments = evidence.attachments;
+    }
     d.note(Role::Assistant, reply);
     d.changes = changes;
     d.deletes = deletes;
@@ -771,7 +799,7 @@ async fn verify_candidate(
             Snapshot::from(d),
             apply_to(&d.files, &d.changes, &d.deletes)?,
             d.context(),
-            d.messages.clone(),
+            d.history(),
         )
     };
     let mut log = None;
@@ -808,7 +836,7 @@ async fn verify_candidate(
         job.stage("Preparing a repair from the Gradle diagnostics");
         let fix = workshop_agent::run(state, destination, model,
             "Fix the first actionable compiler or build error in the current files. Prefer editing the affected lines. Keep still-used imports, package, entrypoints and the requested behavior. Do not disable checks, remapping or dependencies to fake success.",
-            &context, &history, &candidate, log.as_deref(), job.cancel.clone()).await;
+            &context, &history, &candidate, log.as_deref(), None, job.cancel.clone()).await;
         let fix = match fix {
             Ok(v) => v,
             Err(e) => {

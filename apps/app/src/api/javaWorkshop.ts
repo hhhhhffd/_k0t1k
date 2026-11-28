@@ -1,10 +1,11 @@
 import { call } from './commands'
 import type { LoaderId } from './types'
+import type { CrashFile } from './crashChat'
 
 export interface JavaSource { path: string; content: string }
 export interface JavaDraft {
   revision: number; name: string; entrypoint: string; minecraft: string; loader: LoaderId; loaderVersion: string; imported: boolean
-  files: JavaSource[]; proposal: JavaSource[]; messages: { role: 'user' | 'assistant'; content: string }[]
+  files: JavaSource[]; proposal: JavaSource[]; messages: { role: 'user' | 'assistant'; content: string; attachments?: { kind: string; name: string }[] }[]
   diagnostics: string | null; built: boolean
   fileName: string | null; needsSources: boolean
   environment: { minecraft: string; loaderVersion: string; fabricApi?: string | null; loomVersion?: string; javaMajor: number; remap?: boolean } | null
@@ -16,7 +17,7 @@ export const javaWorkshop = {
   start: (expected: number | null, minecraft: string, input: JavaInput, loader: LoaderId, loaderVersion: string) => call<JavaDraft | null>('java_workshop_start', { expected, minecraft, input, loader, loaderVersion }),
   retarget: (revision: number, minecraft: string, loader: LoaderId, loaderVersion: string) => call<JavaDraft>('java_workshop_retarget', { revision, minecraft, loader, loaderVersion }),
   sources: (revision: number) => call<JavaDraft | null>('java_workshop_sources', { revision }),
-  ask: (revision: number, destination: string, model: string, message: string, includeDiagnostics: boolean) => call<JavaDraft>('java_workshop_ask', { revision, destination, model, message, includeDiagnostics }),
+  ask: (revision: number, destination: string, model: string, message: string, includeDiagnostics: boolean, crash?: { source: string; files: CrashFile[] }) => call<JavaDraft>('java_workshop_ask', { revision, destination, model, message, includeDiagnostics, crash }),
   review: (revision: number, apply: boolean) => call<JavaDraft>('java_workshop_review', { revision, apply }),
   build: (revision: number, allowNetwork: boolean) => call<JavaDraft>('java_workshop_build', { revision, allowNetwork }),
   verify: (revision: number, destination: string, model: string, allowNetwork: boolean) => call<JavaDraft>('java_workshop_verify', { revision, destination, model, allowNetwork }),

@@ -326,6 +326,7 @@ async fn local_ollama_builds_for_the_selected_loader() {
         &[],
         &files,
         None,
+        None,
         rx,
     )
     .await

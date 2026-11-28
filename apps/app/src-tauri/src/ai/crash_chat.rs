@@ -32,6 +32,24 @@ pub struct CrashChatPreview {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ApprovedCrashFiles {
+    source: String,
+    files: Vec<CrashFile>,
+}
+
+#[derive(Clone, Serialize)]
+pub(crate) struct AttachmentInfo {
+    kind: CrashFileKind,
+    name: String,
+}
+
+pub(crate) struct ApprovedEvidence {
+    pub text: String,
+    pub attachments: Vec<AttachmentInfo>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CrashTurn {
     role: String,
     content: String,
@@ -216,6 +234,53 @@ pub async fn prepare_crash_chat(
     tokio::task::spawn_blocking(move || prepare(&state, &source)).await?
 }
 
+pub(crate) async fn approved_evidence(
+    state: &AppState,
+    approved: ApprovedCrashFiles,
+) -> CommandResult<Option<ApprovedEvidence>> {
+    parse_source(&approved.source)?;
+    if approved.files.len() > 2 {
+        return Err(invalid("Invalid crash attachments"));
+    }
+    if approved.files.is_empty() {
+        return Ok(None);
+    }
+    let app = state.clone();
+    let source = approved.source;
+    let preview = tokio::task::spawn_blocking(move || prepare(&app, &source)).await??;
+    for (index, selected) in approved.files.iter().enumerate() {
+        if approved.files[..index]
+            .iter()
+            .any(|other| other.kind == selected.kind)
+            || !preview.files.contains(selected)
+        {
+            return Err(invalid("Crash attachments changed; review them again"));
+        }
+    }
+    let attachments = approved
+        .files
+        .iter()
+        .map(|file| AttachmentInfo {
+            kind: file.kind.clone(),
+            name: file.name.clone(),
+        })
+        .collect();
+    let mut evidence = format!("Exit status: {}", preview.exit_status);
+    for attachment in approved.files {
+        evidence.push_str(&format!(
+            "\n\n--- {} ---\n{}\n--- end {} ---",
+            attachment.name, attachment.text, attachment.name
+        ));
+    }
+    if evidence.len() > FILE_LIMIT + 1024 {
+        return Err(invalid("Crash attachments exceed the size limit"));
+    }
+    Ok(Some(ApprovedEvidence {
+        text: evidence,
+        attachments,
+    }))
+}
+
 #[tauri::command]
 pub async fn send_crash_chat(
     state: State<'_, AppState>,
@@ -275,26 +340,7 @@ async fn send_turn(
     {
         return Err(invalid("Crash chat history or message exceeds limits"));
     }
-    if files.len() > 2 {
-        return Err(invalid("Invalid crash attachments"));
-    }
-    let mut exit_status = None;
-    if !files.is_empty() {
-        let app = (*state).clone();
-        let approved_source = source.clone();
-        let preview =
-            tokio::task::spawn_blocking(move || prepare(&app, &approved_source)).await??;
-        exit_status = Some(preview.exit_status.clone());
-        for (index, selected) in files.iter().enumerate() {
-            if files[..index]
-                .iter()
-                .any(|other| other.kind == selected.kind)
-                || !preview.files.contains(selected)
-            {
-                return Err(invalid("Crash attachments changed; review them again"));
-            }
-        }
-    }
+    let evidence = approved_evidence(state, ApprovedCrashFiles { source, files }).await?;
     let mut messages = vec![Message {
         role: Role::System,
         content: format!(
@@ -312,14 +358,9 @@ async fn send_turn(
         });
     }
     let mut content = message;
-    if let Some(exit) = exit_status {
-        content.push_str(&format!("\n\nExit status: {exit}"));
-    }
-    for attachment in files {
-        content.push_str(&format!(
-            "\n\n--- {} ---\n{}\n--- end {} ---",
-            attachment.name, attachment.text, attachment.name
-        ));
+    if let Some(evidence) = evidence {
+        content.push_str("\n\n");
+        content.push_str(&evidence.text);
     }
     messages.push(Message {
         role: Role::User,
@@ -489,6 +530,22 @@ mod tests {
             requests
         });
         let preview = prepare(&app, "archive:test").unwrap();
+        let approved = approved_evidence(
+            &app,
+            ApprovedCrashFiles {
+                source: "archive:test".into(),
+                files: preview.files.clone(),
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            approved.text.contains("synthetic report") && approved.text.contains("synthetic log")
+        );
+        let metadata = serde_json::to_string(&approved.attachments).unwrap();
+        assert!(metadata.contains("crash-report.txt") && metadata.contains("session.log"));
+        assert!(!metadata.contains("synthetic report") && !metadata.contains("synthetic log"));
         let call = |files, history, destination: String| {
             send_turn(
                 &app,
