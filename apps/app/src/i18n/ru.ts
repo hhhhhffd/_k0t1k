@@ -88,7 +88,7 @@ export const ru: Dictionary = {
     elybyPassword: 'Пароль',
     elybyTotpHint: 'Аккаунт защищён двухфакторной аутентификацией. Введите код из приложения.',
     elybyTotp: 'Код из приложения',
-    elybySaving: 'Выполняется вход и сохранение аккаунта. Отмена временно недоступна.',
+    elybySaving: 'Ожидаем ответ ely.by…',
     signIn: 'Войти',
     transferFilter: 'Аккаунт k0t1k',
     exportAction: 'Экспортировать вход',

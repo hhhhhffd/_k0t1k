@@ -76,7 +76,9 @@
  *   finish_microsoft_login()                                 -> Account  (waits until the code is entered; errors when cancelled,
  *                                                                          declined or expired; re-adding an account updates it)
  *   cancel_microsoft_login()                                 -> void
- *   elyby_login(username, password, totp: string | null)     -> ElybyLoginResult  (retry with the code when twoFactorRequired)
+ *   begin_elyby_login()                                      -> number  (reserve one provider request)
+ *   elyby_login(attemptId, username, password, totp)         -> ElybyLoginResult  (new attempt for a 2FA reply)
+ *   cancel_elyby_login(attemptId)                            -> boolean  (true only if cancellation won before local save)
  *   export_account(accountId, password, path)                -> void  (one account's tokens into a password-encrypted file; the password
  *                                                                          must be at least 10 characters)
  *   import_account(password, path, overwrite)                -> AccountImportResult  (alreadyExists: nothing changed, repeat with overwrite)
@@ -389,8 +391,10 @@ export const removeAccount = (accountId: string) => call<void>('remove_account',
 export const startMicrosoftLogin = () => call<DeviceCodeInfo>('start_microsoft_login')
 export const finishMicrosoftLogin = () => call<Account>('finish_microsoft_login')
 export const cancelMicrosoftLogin = () => call<void>('cancel_microsoft_login')
-export const elybyLogin = (username: string, password: string, totp: string | null) =>
-  call<ElybyLoginResult>('elyby_login', { username, password, totp })
+export const beginElybyLogin = () => call<number>('begin_elyby_login')
+export const elybyLogin = (attemptId: number, username: string, password: string, totp: string | null) =>
+  call<ElybyLoginResult>('elyby_login', { attemptId, username, password, totp })
+export const cancelElybyLogin = (attemptId: number) => call<boolean>('cancel_elyby_login', { attemptId })
 export const exportAccount = (accountId: string, password: string, path: string) =>
   call<void>('export_account', { accountId, password, path })
 export const importAccount = (password: string, path: string, overwrite: boolean) =>

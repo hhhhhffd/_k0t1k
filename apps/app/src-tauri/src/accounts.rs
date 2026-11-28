@@ -4,9 +4,11 @@
 //! returns it, `finish_microsoft_login` waits until the user has entered it. `cancel_microsoft_login`
 //! stops the wait (closing the dialog).
 
+pub(crate) mod elyby_flow;
+
 use k0t1k_core::i18n::tr;
 use k0t1k_core::auth::share::{self, ImportOutcome};
-use k0t1k_core::auth::{self, ElybyOutcome, microsoft};
+use k0t1k_core::auth::{self, ElybyLogin, microsoft};
 use k0t1k_core::settings::Account;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -94,22 +96,43 @@ pub fn cancel_microsoft_login(state: State<'_, AppState>) {
     }
 }
 
-/// The password and the code are only forwarded to ely.by, never stored or logged.
+#[tauri::command]
+pub fn begin_elyby_login(state: State<'_, AppState>) -> CommandResult<u64> {
+    state.elyby_login.lock().unwrap_or_else(|p| p.into_inner()).reserve()
+}
+
+#[tauri::command]
+pub fn cancel_elyby_login(state: State<'_, AppState>, attempt_id: u64) -> bool {
+    state.elyby_login.lock().unwrap_or_else(|p| p.into_inner()).cancel(attempt_id)
+}
+
+/// The password and code are forwarded to ely.by, never stored or logged. A request that
+/// already reached the provider cannot be recalled, but a cancelled reply cannot be saved.
 #[tauri::command]
 pub async fn elyby_login(
     state: State<'_, AppState>,
+    attempt_id: u64,
     username: String,
     password: String,
     totp: Option<String>,
 ) -> CommandResult<ElybyLoginResult> {
+    let mut stop = state.elyby_login.lock().unwrap_or_else(|p| p.into_inner()).start(attempt_id)?;
     let username = username.trim();
     let totp = totp.as_deref().map(str::trim).filter(|code| !code.is_empty());
-    if username.is_empty() || password.is_empty() {
-        return Err(AppError::new(tr("Enter the ely.by login and password", "введите логин и пароль ely.by")));
-    }
-    Ok(match auth::elyby_login(&state.paths, &state.http, username, &password, totp).await? {
-        ElybyOutcome::Done(account) => ElybyLoginResult { account: Some(account), two_factor_required: false },
-        ElybyOutcome::TwoFactorRequired => ElybyLoginResult { account: None, two_factor_required: true },
+    let response = if username.is_empty() || password.is_empty() {
+        Err(AppError::new(tr("Enter the ely.by login and password", "введите логин и пароль ely.by")))
+    } else {
+        tokio::select! {
+            biased;
+            _ = stop.wait_for(|cancelled| *cancelled) => return Err(elyby_flow::cancelled()),
+            result = auth::elyby::authenticate(&state.http, username, &password, totp) => result.map_err(AppError::from),
+        }
+    };
+    state.elyby_login.lock().unwrap_or_else(|p| p.into_inner()).finish(attempt_id, || {
+        Ok(match response? {
+            ElybyLogin::Done(secrets) => ElybyLoginResult { account: Some(auth::save_account(&state.paths, secrets)?), two_factor_required: false },
+            ElybyLogin::TwoFactorRequired => ElybyLoginResult { account: None, two_factor_required: true },
+        })
     })
 }
 

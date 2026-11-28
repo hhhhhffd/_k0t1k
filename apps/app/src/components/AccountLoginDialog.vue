@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Check, Copy, ExternalLink, X } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
-import { elybyLogin } from '../api/commands'
+import { beginElybyLogin, cancelElybyLogin, elybyLogin } from '../api/commands'
 import { cancelMicrosoftFlow, microsoftLogin, startMicrosoftFlow } from '../stores/microsoftLogin'
 import { t } from '../i18n'
 import { useSettingsStore } from '../stores/settings'
@@ -49,10 +49,7 @@ async function copyCode() {
 }
 
 async function cancelSignIn() {
-  if (props.kind === 'elyby') {
-    if (!busy.value) emit('close')
-    return
-  }
+  if (props.kind === 'elyby') return cancelElybyAttempt()
   if (microsoftLogin.status === 'pending') {
     const cancelled = await cancelMicrosoftFlow()
     if (!closed && cancelled) emit('close')
@@ -71,23 +68,51 @@ const password = ref('')
 const totp = ref('')
 const needsTotp = ref(false)
 const busy = ref(false)
+const cancellingElyby = ref(false)
+let reservation: Promise<number> | null = null
+let completion: Promise<void> | null = null
 
-async function signInElyby() {
-  if (busy.value) return
-  elybyError.value = ''
-  busy.value = true
+function closeElyby() {
+  if (closed) return
+  closed = true
+  password.value = ''; totp.value = ''
+  emit('close')
+}
+
+async function submitElyby(start: Promise<number>) {
   try {
-    const result = await elybyLogin(username.value, password.value, needsTotp.value ? totp.value : null)
-    if (result.twoFactorRequired) {
-      needsTotp.value = true
-      return
-    }
-    await store.load()
-    if (!closed) emit('close')
+    const id = await start
+    if (cancellingElyby.value) return
+    const result = await elybyLogin(id, username.value, password.value, needsTotp.value ? totp.value : null)
+    if (result.twoFactorRequired) needsTotp.value = true
+    else { await store.load(); closeElyby() }
   } catch (e) {
     elybyError.value = String(e)
   } finally {
-    busy.value = false
+    // While cancelling, keep the reservation available, including if a cancel IPC needs a retry.
+    if (!cancellingElyby.value) { busy.value = false; reservation = null; completion = null }
+  }
+}
+function signInElyby() {
+  if (busy.value || cancellingElyby.value) return
+  elybyError.value = ''; busy.value = true
+  reservation = beginElybyLogin()
+  completion = submitElyby(reservation)
+}
+async function cancelElybyAttempt() {
+  if (cancellingElyby.value) return
+  if (!reservation) return closeElyby()
+  cancellingElyby.value = true
+  let id: number
+  try { id = await reservation } catch { return closeElyby() } // No reservation was issued.
+  try {
+    const cancelled = await cancelElybyLogin(id)
+    // If the save already won, let its normal success handler update the account list first.
+    if (!cancelled) await completion
+    closeElyby()
+  } catch (e) {
+    elybyError.value = String(e)
+    cancellingElyby.value = false
   }
 }
 
@@ -167,10 +192,10 @@ onBeforeUnmount(() => {
       </template>
       <p v-if="error" class="text-danger">{{ error }}</p>
       <button class="btn btn-primary self-end" type="submit" :disabled="busy || !username.trim() || !password || (needsTotp && !totp.trim())">{{ t.account.signIn }}</button>
-      <p v-if="busy" class="text-muted">{{ t.account.elybySaving }}</p>
+      <p v-if="busy" role="status" class="text-muted">{{ cancellingElyby ? t.account.msCancelling : t.account.elybySaving }}</p>
     </form>
     <template #footer>
-      <button class="btn" :disabled="kind === 'elyby' ? busy : microsoftLogin.status === 'cancelling' || microsoftLogin.status === 'done'" @click="cancelSignIn">{{ t.account.msCancel }}</button>
+      <button type="button" class="btn" :disabled="kind === 'elyby' ? cancellingElyby : microsoftLogin.status === 'cancelling' || microsoftLogin.status === 'done'" @click="cancelSignIn">{{ t.account.msCancel }}</button>
       <button v-if="kind === 'microsoft' && (microsoftLogin.status === 'failed' || microsoftLogin.status === 'idle')" class="btn btn-primary" @click="startMicrosoftFlow">{{ t.account.msRetry }}</button>
     </template>
   </ModalDialog>

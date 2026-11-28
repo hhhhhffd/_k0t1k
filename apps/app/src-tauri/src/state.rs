@@ -143,6 +143,7 @@ pub struct AppState {
     pub microsoft_login: Arc<Mutex<Option<MicrosoftLogin>>>,
     /// Serialises device-code requests so a new start cannot replace an active login.
     pub microsoft_login_start: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) elyby_login: Arc<Mutex<crate::accounts::elyby_flow::ElybyFlow>>,
     /// The last zip made by "compress folder pack", kept here so its bytes never travel to the UI.
     /// One slot: a new compress or a cancel replaces it.
     pub compressed_pack: Arc<Mutex<Option<CompressedPack>>>,
@@ -214,6 +215,7 @@ impl AppState {
             update_auto_enabled: Arc::new(AtomicBool::new(automatic_updates)),
             microsoft_login: Arc::default(),
             microsoft_login_start: Arc::default(),
+            elyby_login: Arc::default(),
             compressed_pack: Arc::default(),
             next_pack_token: Arc::new(AtomicU64::new(1)),
         })

@@ -87,7 +87,7 @@ export const en = {
     elybyPassword: 'Password',
     elybyTotpHint: 'This account uses two-factor authentication. Enter the code from your app.',
     elybyTotp: 'Code from the app',
-    elybySaving: 'Signing in and saving the account. Cancellation is temporarily unavailable.',
+    elybySaving: 'Waiting for ely.by…',
     signIn: 'Sign in',
     transferFilter: 'k0t1k account',
     exportAction: 'Export sign-in',

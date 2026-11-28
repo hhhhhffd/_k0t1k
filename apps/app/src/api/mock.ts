@@ -170,6 +170,8 @@ if (freshInstall) {
   settings = { ...settings, accounts: [], selectedAccountId: null, onboarding: { ...defaultSettings.onboarding } }
 }
 let mockLoginCancelled = false
+let nextElybyAttempt = 0
+let elybyAttempt: { id: number; running: boolean } | null = null
 
 /** Adds (or updates) a fake premium account, like the backend does after a successful sign-in. */
 function mockPremiumAccount(kind: 'microsoft' | 'elyby', name: string): Account {
@@ -868,8 +870,23 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       return mockPremiumAccount('microsoft', 'MockSteve')
     }
     case 'cancel_microsoft_login': mockLoginCancelled = true; return undefined
+    case 'begin_elyby_login': {
+      if (elybyAttempt) throw new Error('An ely.by sign-in is already in progress')
+      elybyAttempt = { id: ++nextElybyAttempt, running: false }
+      return elybyAttempt.id
+    }
+    case 'cancel_elyby_login': {
+      if (!elybyAttempt || elybyAttempt.id !== a.attemptId) return false
+      elybyAttempt = null
+      return true
+    }
     case 'elyby_login': {
+      const attempt = elybyAttempt
+      if (!attempt || attempt.id !== a.attemptId || attempt.running) throw new Error('No matching ely.by attempt')
+      attempt.running = true
       await sleep(400)
+      if (elybyAttempt !== attempt) throw new Error('ely.by sign-in was cancelled')
+      elybyAttempt = null
       if (a.password === 'wrong') throw 'Неверный логин или пароль ely.by'
       if ((a.username as string).includes('2fa') && !a.totp) return { account: null, twoFactorRequired: true } satisfies ElybyLoginResult
       return { account: mockPremiumAccount('elyby', (a.username as string).split('@')[0]), twoFactorRequired: false } satisfies ElybyLoginResult
