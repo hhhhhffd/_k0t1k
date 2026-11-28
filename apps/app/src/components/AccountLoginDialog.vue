@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { Check, Copy, ExternalLink, X } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { cancelMicrosoftLogin, elybyLogin, finishMicrosoftLogin, onMicrosoftLoginStage, startMicrosoftLogin } from '../api/commands'
-import type { DeviceCodeInfo, LoginStage } from '../api/types'
+import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
+import { elybyLogin } from '../api/commands'
+import { cancelMicrosoftFlow, microsoftLogin, startMicrosoftFlow } from '../stores/microsoftLogin'
 import { t } from '../i18n'
 import { useSettingsStore } from '../stores/settings'
 import { openExternal } from '../utils/external'
@@ -12,16 +12,18 @@ const props = defineProps<{ kind: 'microsoft' | 'elyby' }>()
 const emit = defineEmits<{ close: [] }>()
 
 const store = useSettingsStore()
-const error = ref('')
+const elybyError = ref('')
+const error = computed(() => props.kind === 'microsoft' ? microsoftLogin.error : elybyError.value)
 
 // Microsoft: the backend returns the device code at once and then waits until it is entered.
-const device = ref<DeviceCodeInfo | null>(null)
+const device = toRef(microsoftLogin, 'device')
 const copied = ref(false)
 let closed = false
+let closeTimer: ReturnType<typeof setTimeout> | undefined
 
 const STEPS = ['waiting', 'microsoft', 'xbox', 'minecraft', 'profile'] as const
-const stage = ref<LoginStage>('waiting')
-const signedInName = ref('')
+const stage = toRef(microsoftLogin, 'stage')
+const signedInName = toRef(microsoftLogin, 'signedInName')
 const codeConfirmed = computed(() => stage.value !== 'waiting')
 const stepIndex = computed(() => (stage.value === 'done' ? STEPS.length : STEPS.indexOf(stage.value)))
 
@@ -35,12 +37,6 @@ function stepState(index: number): 'done' | 'active' | 'failed' | 'pending' {
 const elapsed = ref(0)
 const clock = computed(() => `${String(Math.floor(elapsed.value / 60)).padStart(2, '0')}:${String(elapsed.value % 60).padStart(2, '0')}`)
 let timer: ReturnType<typeof setInterval> | undefined
-let unlisten: (() => void) | undefined
-function stopClock() {
-  clearInterval(timer)
-  timer = undefined
-}
-
 async function copyCode() {
   if (!device.value) return
   try {
@@ -52,31 +48,21 @@ async function copyCode() {
   }
 }
 
-async function signInMicrosoft() {
-  try {
-    const code = await startMicrosoftLogin()
-    if (closed) {
-      // The dialog went away while the code was requested; its cancel found nothing to stop.
-      await cancelMicrosoftLogin()
-      return
-    }
-    device.value = code
-    const started = Date.now()
-    timer = setInterval(() => (elapsed.value = Math.floor((Date.now() - started) / 1000)), 1000)
-    void openExternal(device.value.verificationUri).catch(() => {})
-    const account = await finishMicrosoftLogin()
-    stopClock()
-    await store.load()
-    if (closed) return
-    stage.value = 'done'
-    signedInName.value = account.name
-    // Long enough to read the result before the dialog goes away.
-    await new Promise((resolve) => setTimeout(resolve, 800))
-    emit('close')
-  } catch (e) {
-    stopClock()
-    if (!closed) error.value = String(e)
+async function cancelSignIn() {
+  if (props.kind === 'elyby') {
+    if (!busy.value) emit('close')
+    return
   }
+  if (microsoftLogin.status === 'pending') {
+    const cancelled = await cancelMicrosoftFlow()
+    if (!closed && cancelled) emit('close')
+  } else if (microsoftLogin.status === 'idle' || microsoftLogin.status === 'failed') emit('close')
+}
+
+async function openPage() {
+  if (!device.value) return
+  microsoftLogin.browserError = ''
+  try { await openExternal(device.value.verificationUri) } catch (e) { microsoftLogin.browserError = String(e) }
 }
 
 // ely.by: login and password, then the two-factor code when the account has one.
@@ -87,7 +73,8 @@ const needsTotp = ref(false)
 const busy = ref(false)
 
 async function signInElyby() {
-  error.value = ''
+  if (busy.value) return
+  elybyError.value = ''
   busy.value = true
   try {
     const result = await elybyLogin(username.value, password.value, needsTotp.value ? totp.value : null)
@@ -96,32 +83,35 @@ async function signInElyby() {
       return
     }
     await store.load()
-    emit('close')
+    if (!closed) emit('close')
   } catch (e) {
-    error.value = String(e)
+    elybyError.value = String(e)
   } finally {
     busy.value = false
   }
 }
 
-onMounted(async () => {
+watch(() => microsoftLogin.status, (status) => {
+  if (props.kind === 'microsoft' && status === 'done') {
+    closeTimer = setTimeout(() => emit('close'), 800)
+  }
+})
+onMounted(() => {
   if (props.kind !== 'microsoft') return
-  // Subscribed before the sign-in starts so no stage is missed.
-  const off = await onMicrosoftLoginStage((next) => (stage.value = next))
-  if (closed) off()
-  else unlisten = off
-  void signInMicrosoft()
+  if (microsoftLogin.status === 'idle' || microsoftLogin.status === 'done') startMicrosoftFlow()
+  timer = setInterval(() => {
+    if (microsoftLogin.started && microsoftLogin.status === 'pending') elapsed.value = Math.floor((Date.now() - microsoftLogin.started) / 1000)
+  }, 1000)
 })
 onBeforeUnmount(() => {
   closed = true
-  stopClock()
-  unlisten?.()
-  if (props.kind === 'microsoft') void cancelMicrosoftLogin().catch(() => {})
+  clearInterval(timer)
+  clearTimeout(closeTimer)
 })
 </script>
 
 <template>
-  <ModalDialog :title="kind === 'microsoft' ? t.account.msTitle : t.account.elybyTitle" size="sm" @close="emit('close')">
+  <ModalDialog :title="kind === 'microsoft' ? t.account.msTitle : t.account.elybyTitle" size="sm" exclusive @close="emit('close')">
     <div v-if="kind === 'microsoft'" class="flex flex-col gap-3">
       <p v-if="error && !device" class="text-center text-danger">{{ error }}</p>
       <p v-else-if="!device" class="text-center text-muted">{{ t.account.msStarting }}</p>
@@ -136,7 +126,8 @@ onBeforeUnmount(() => {
                   <Check v-if="copied" :size="16" /><Copy v-else :size="16" />
                 </button>
               </div>
-              <button class="btn" @click="openExternal(device.verificationUri)"><ExternalLink :size="15" />{{ t.account.openPage }}</button>
+              <button class="btn" @click="openPage"><ExternalLink :size="15" />{{ t.account.openPage }}</button>
+              <p v-if="microsoftLogin.browserError" class="text-danger">{{ microsoftLogin.browserError }}</p>
             </div>
           </div>
         </div>
@@ -164,6 +155,7 @@ onBeforeUnmount(() => {
         </p>
         <p v-else-if="!error && !codeConfirmed" class="text-center text-faint">{{ t.account.msWaiting }}</p>
       </template>
+      <p v-if="microsoftLogin.status === 'cancelling'" class="text-muted">{{ t.account.msCancelling }}</p>
     </div>
 
     <form v-else class="flex flex-col gap-3" @submit.prevent="signInElyby">
@@ -175,6 +167,11 @@ onBeforeUnmount(() => {
       </template>
       <p v-if="error" class="text-danger">{{ error }}</p>
       <button class="btn btn-primary self-end" type="submit" :disabled="busy || !username.trim() || !password || (needsTotp && !totp.trim())">{{ t.account.signIn }}</button>
+      <p v-if="busy" class="text-muted">{{ t.account.elybySaving }}</p>
     </form>
+    <template #footer>
+      <button class="btn" :disabled="kind === 'elyby' ? busy : microsoftLogin.status === 'cancelling' || microsoftLogin.status === 'done'" @click="cancelSignIn">{{ t.account.msCancel }}</button>
+      <button v-if="kind === 'microsoft' && (microsoftLogin.status === 'failed' || microsoftLogin.status === 'idle')" class="btn btn-primary" @click="startMicrosoftFlow">{{ t.account.msRetry }}</button>
+    </template>
   </ModalDialog>
 </template>
