@@ -898,4 +898,3 @@ export interface AiSettings { provider: AiProvider; endpoint: string; destinatio
 export interface AiModelInfo { id: string; displayName?: string }
 export interface AiModpackMod { projectId: string; title: string; slug: string; versionId: string; versionName: string }
 export interface AiModpackPlan { mods: AiModpackMod[]; unavailable: string[] }
-export interface AiCrashPreview { destination: string; provider: AiProvider; model: string; local: boolean; text: string }

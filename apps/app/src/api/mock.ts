@@ -1,7 +1,7 @@
 // In-browser mock backend, used automatically when the app runs outside Tauri.
 // It implements the same commands/events as the Rust side so the UI can be developed in a browser.
 import type {
-  AiSettings, AiCrashPreview, AiProvider,
+  AiSettings, AiProvider,
   Account,
   ClientId,
   ContentFilterOptions,
@@ -565,7 +565,7 @@ function launch(instanceId: string, server?: string): SessionId {
       const archiveId = crypto.randomUUID()
       const info: CrashInfo = { exitCode: 1, crashReport: 'C:\\mock\\crash-reports\\crash-2026-01-01_12.00.00-client.txt', archiveId }
       const saved: import('./crashArchive').ArchivedCrash = {
-        id: archiveId, instanceId, instanceName: inst.name, sessionId, startedAt: sessions.get(sessionId)!.startedAt,
+        id: archiveId, instanceId, instanceName: inst.name, sessionId, source: 'live', hasProvenLog: true, startedAt: sessions.get(sessionId)!.startedAt,
         exitCode: 1, hasCrashReport: true, logTruncated: false, reportTruncated: false,
         log: (sessionLogs.get(sessionId) ?? []).map(line => line.line).join('\n'),
         crashReport: 'Mock crash report: a fatal error has been detected.',
@@ -689,19 +689,38 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       if (!item) throw new Error('Crash not found')
       return clone(item)
     }
-    case 'prepare_archived_crash': {
-      if (!aiSettings.configured) throw new Error('AI is not configured')
-      const item = mockCrashArchive().find(entry => entry.id === a.id)
-      if (!item) throw new Error('Crash not found')
-      return { destination: aiDestination(), provider: aiSettings.provider, model: aiSettings.model, local: aiSettings.provider === 'ollama' && aiDestination() === aiSettings.endpoint, text: `Mock crash log for ${item.instanceName}` } satisfies AiCrashPreview
+    case 'prepare_crash_chat': {
+      const source = String(a.source)
+      const archiveId = /^archive:[A-Za-z0-9_-]{1,80}$/.test(source) ? source.slice(8) : undefined
+      const sessionId = /^live:(0|[1-9]\d*)$/.test(source) ? Number(source.slice(5)) : undefined
+      if (archiveId === undefined && (sessionId === undefined || !Number.isSafeInteger(sessionId))) throw new Error('Invalid crash source')
+      const item = mockCrashArchive().find(entry => archiveId !== undefined ? entry.id === archiveId : entry.sessionId === sessionId)
+      const files: import('./crashChat').CrashFile[] = []
+      if (item?.crashReport) files.push({ kind: 'report', source, name: 'crash-report.txt', text: item.crashReport, truncated: item.reportTruncated })
+      if (item?.log && (item.source === 'live' || item.hasProvenLog || (!item.source && item.sessionId != null))) files.push({ kind: 'log', source, name: 'session.log', text: item.log, truncated: item.logTruncated })
+      if (!item && sessionId !== undefined && crashed.has(sessionId)) {
+        const text = (sessionLogs.get(sessionId) ?? []).map(line => line.line).join('\n')
+        if (text) files.push({ kind: 'log', source, name: 'session.log', text, truncated: false })
+      } else if (!item) throw new Error('Crash not found')
+      const exitStatus = item?.exitCode != null ? String(item.exitCode) : item?.source === 'imported' ? 'unknown' : 'signal'
+      return { source, exitStatus, files } satisfies import('./crashChat').CrashChatPreview
     }
-    case 'analyze_archived_crash':
-      if (!mockCrashArchive().some(entry => entry.id === a.id)) throw new Error('Crash not found')
+    case 'send_crash_chat': {
+      if (!aiSettings.configured || a.destination !== aiDestination() || a.model !== aiSettings.model) throw new Error('AI settings changed')
+      const source = String(a.source)
+      if (!/^archive:[A-Za-z0-9_-]{1,80}$/.test(source) && !/^live:(0|[1-9]\d*)$/.test(source)) throw new Error('Invalid crash source')
+      const files = a.files as import('./crashChat').CrashFile[]
+      if (!Array.isArray(files) || files.length > 2) throw new Error('Invalid crash attachments')
+      if (files.length) {
+        const preview = await invoke('prepare_crash_chat', { source }) as import('./crashChat').CrashChatPreview
+        const kinds = new Set<string>()
+        for (const file of files) {
+          if (kinds.has(file.kind) || !preview.files.some(expected => expected.kind === file.kind && expected.source === file.source && expected.name === file.name && expected.text === file.text && expected.truncated === file.truncated)) throw new Error('Crash attachments changed')
+          kinds.add(file.kind)
+        }
+      }
       return a.language === 'ru' ? 'Пример анализа: проверьте журнал и установленные моды.' : 'Example diagnosis: check the log and installed mods.'
-    case 'prepare_ai_crash':
-      if (!aiSettings.configured) throw new Error('AI is not configured')
-      return { destination: aiDestination(), provider: aiSettings.provider, model: aiSettings.model, local: aiSettings.provider === 'ollama' && aiDestination() === aiSettings.endpoint, text: `Mock crash log for session ${String(a.sessionId)}` } satisfies AiCrashPreview
-    case 'analyze_ai_crash': return a.language === 'ru' ? 'Пример анализа: проверьте журнал и установленные моды.' : 'Example diagnosis: check the log and installed mods.'
+    }
     case 'plan_ai_modpack':
       if (!aiSettings.configured || a.destination !== aiDestination() || a.model !== aiSettings.model) throw new Error('AI settings changed')
       return { mods: [{ projectId: 'mr-sodium', title: 'Sodium', slug: 'sodium', versionId: 'mr-sodium-v0', versionName: '1.4.2' }], unavailable: ['Example unavailable mod'] }

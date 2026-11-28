@@ -172,7 +172,7 @@
  */
 import { convertFileSrc } from '@tauri-apps/api/core'
 import type {
-  AiSettings, AiModelInfo, AiCrashPreview, AiModpackPlan,
+  AiSettings, AiModelInfo, AiModpackPlan,
   Account,
   AddFilesReport,
   AvailableUpdate,
@@ -618,7 +618,5 @@ export const aiOllamaCloudLogin = () => call<void>('ai_ollama_cloud_login')
 export const listAiOllamaCloudModels = () => call<AiModelInfo[]>('list_ai_ollama_cloud_models')
 export const saveAiSettings = (settings: Pick<AiSettings, 'provider' | 'endpoint' | 'model'>, apiKey: string | null) => call<AiSettings>('save_ai_settings', { settings, apiKey })
 export const aiTestConnection = () => call<void>('ai_test_connection')
-export const prepareAiCrash = (sessionId: SessionId) => call<AiCrashPreview>('prepare_ai_crash', { sessionId })
-export const analyzeAiCrash = (sessionId: SessionId, preview: AiCrashPreview, language: 'ru' | 'en') => call<string>('analyze_ai_crash', { sessionId, preview, language })
 export const aiCatalogQuery = (destination: string, model: string, phrase: string, kind: ResourceKind) =>
   call<string>('ai_catalog_query', { destination, model, phrase, kind })
