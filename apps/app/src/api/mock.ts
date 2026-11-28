@@ -660,7 +660,7 @@ const checkChat = (record: MockSession) => {
   for (const turn of record.data.messages) for (const item of turn.attachments ?? []) {
     if (!item.name || new TextEncoder().encode(item.name).length > 512 || /[\/\\:\u0000-\u001f\u007f]/.test(item.name)) throw new Error('Invalid attachment name')
   }
-  if (new TextEncoder().encode(JSON.stringify(record)).length > 16 * 1024 * 1024) throw new Error('Chat session exceeds 16 MiB; remove some messages before saving')
+  if (new TextEncoder().encode(JSON.stringify(record)).length > 16 * 1024 * 1024) throw new Error('Chat session exceeds 16 MiB; start a new chat to continue')
 }
 
 // ---- command table ----
@@ -668,7 +668,20 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
   await sleep(60)
   const a: Args = input instanceof Uint8Array ? {} : input
   switch (cmd) {
-    case 'chat_session_list': return chatRecords().map(({ id, kind, source, title, updatedAt }) => ({ id, kind, source, title, updatedAt })).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    case 'chat_session_list': {
+      const sessions: Pick<ChatSession, 'id' | 'kind' | 'source' | 'title' | 'updatedAt'>[] = []
+      const errors: string[] = []
+      for (const record of chatRecords()) {
+        try {
+          if (!record || typeof record.id !== 'string' || typeof record.title !== 'string' || typeof record.updatedAt !== 'string' || !Number.isFinite(Date.parse(record.updatedAt)) || !['workshop', 'crash'].includes(record.kind)) throw new Error('Invalid session header')
+          checkChat(record)
+          const { id, kind, source, title, updatedAt } = record
+          sessions.push({ id, kind, source, title, updatedAt })
+        } catch (error) { errors.push(`Chat session ${record?.id ?? '?'}: ${String(error)}`) }
+      }
+      sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      return { sessions, errors }
+    }
     case 'chat_session_create': {
       const kind = a.kind as MockSession['kind']
       if (kind !== 'workshop' && kind !== 'crash') throw new Error('Invalid chat session kind')

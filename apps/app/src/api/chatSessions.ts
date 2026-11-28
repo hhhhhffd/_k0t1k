@@ -9,6 +9,11 @@ export interface SessionSummary {
   updatedAt: string
 }
 
+export interface SessionListing {
+  sessions: SessionSummary[]
+  errors: string[]
+}
+
 export interface SessionTurn {
   role: 'user' | 'assistant'
   content: string
@@ -30,7 +35,7 @@ export interface ChatSession extends SessionSummary {
 }
 
 export const chatSessions = {
-  list: (): Promise<SessionSummary[]> => call('chat_session_list'),
+  list: (): Promise<SessionListing> => call('chat_session_list'),
   create: (kind: 'workshop' | 'crash', source: string | null, title: string): Promise<ChatSession> =>
     call('chat_session_create', { kind, source, title }),
   load: (id: string): Promise<ChatSession> => call('chat_session_load', { id }),

@@ -6,7 +6,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
@@ -14,6 +14,7 @@ use tauri::State;
 use uuid::Uuid;
 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
+const MAX_HEADER: u64 = 8 * 1024;
 const MAX_TITLE: usize = 512;
 const MAX_DRAFT: usize = 1024 * 1024;
 const MARKER: &[u8] = b"_k0t1k launcher data directory v1\n";
@@ -95,14 +96,30 @@ struct Record {
     process: Option<String>,
     data: SessionData,
 }
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Summary {
     id: String,
     kind: Kind,
     source: Option<String>,
     title: String,
     updated_at: String,
+}
+#[derive(Serialize)]
+pub struct SessionListing {
+    sessions: Vec<Summary>,
+    errors: Vec<String>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    header: Summary,
+    record: Record,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Header {
+    header: Summary,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -181,7 +198,11 @@ fn validate(r: &Record) -> CommandResult<()> {
     for turn in &r.data.messages {
         if let Some(items) = &turn.attachments {
             for item in items {
-                if item.name.is_empty() || item.name.len() > 512 || item.name.contains(['/', '\\', ':']) || item.name.chars().any(char::is_control) {
+                if item.name.is_empty()
+                    || item.name.len() > 512
+                    || item.name.contains(['/', '\\', ':'])
+                    || item.name.chars().any(char::is_control)
+                {
                     return Err(invalid("Invalid attachment name"));
                 }
             }
@@ -243,8 +264,12 @@ fn read_record(root: &Path, id: &str) -> CommandResult<Record> {
     if bytes.len() as u64 > MAX_FILE {
         return Err(invalid("Chat session exceeds 16 MiB limit"));
     }
-    let record: Record = serde_json::from_slice(&bytes)?;
+    let envelope: Envelope = serde_json::from_slice(&bytes)?;
+    let record = envelope.record;
     validate(&record)?;
+    if envelope.header != record.summary() {
+        return Err(invalid("Chat session header mismatch"));
+    }
     if record.id != id {
         return Err(invalid("Chat session id mismatch"));
     }
@@ -252,10 +277,17 @@ fn read_record(root: &Path, id: &str) -> CommandResult<Record> {
 }
 fn write_record(dir: &Path, record: &Record) -> CommandResult<()> {
     validate(record)?;
-    let bytes = serde_json::to_vec(record)?;
+    let header = serde_json::to_vec(&record.summary())?;
+    let body = serde_json::to_vec(record)?;
+    let mut bytes = Vec::with_capacity(header.len() + body.len() + 24);
+    bytes.extend_from_slice(b"{\"header\":");
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(b",\n\"record\":");
+    bytes.extend_from_slice(&body);
+    bytes.push(b'}');
     if bytes.len() as u64 > MAX_FILE {
         return Err(invalid(
-            "Chat session exceeds 16 MiB; remove some messages before saving",
+            "Chat session exceeds 16 MiB; start a new chat to continue",
         ));
     }
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
@@ -356,27 +388,58 @@ fn save(
     write_record(&session_dir(root, id)?, &r)?;
     Ok(r.view())
 }
-fn list(root: &Path) -> CommandResult<Vec<Summary>> {
+fn read_summary(root: &Path, id: &str) -> CommandResult<Summary> {
+    let path = session_dir(root, id)?.join("session.json");
+    if safe_meta(&path, false)?.len() > MAX_FILE {
+        return Err(invalid("Chat session exceeds 16 MiB limit"));
+    }
+    // The first line is a bounded JSON header, not a separate index that can get out of sync.
+    let mut line = Vec::new();
+    BufReader::new(fs::File::open(path)?.take(MAX_HEADER)).read_until(b'\n', &mut line)?;
+    if !line.ends_with(b",\n") {
+        return Err(invalid("Invalid or oversized chat session header"));
+    }
+    line.truncate(line.len() - 2);
+    line.push(b'}');
+    let summary = serde_json::from_slice::<Header>(&line)?.header;
+    if summary.id != id
+        || summary.title.len() > MAX_TITLE
+        || chrono::DateTime::parse_from_rfc3339(&summary.updated_at).is_err()
+        || (summary.kind == Kind::Workshop && summary.source.is_some())
+        || (summary.kind == Kind::Crash
+            && !summary
+                .source
+                .as_deref()
+                .is_some_and(|s| valid_source(s, true)))
+    {
+        return Err(invalid("Invalid chat session header"));
+    }
+    Ok(summary)
+}
+fn list(root: &Path) -> CommandResult<SessionListing> {
     let _guard = LOCK
         .lock()
         .map_err(|_| invalid("Chat session lock poisoned"))?;
-    let mut result = Vec::new();
+    let mut listing = SessionListing {
+        sessions: Vec::new(),
+        errors: Vec::new(),
+    };
     for entry in fs::read_dir(base(root)?)? {
         let entry = entry?;
         let name = entry.file_name();
-        let name = name
-            .to_str()
-            .ok_or_else(|| invalid("Invalid chat session directory name"))?;
-        if name == ".k0t1k-owned" {
+        let Some(name) = name.to_str().filter(|name| valid_id(name)) else {
             continue;
+        };
+        match read_summary(root, name) {
+            Ok(summary) => listing.sessions.push(summary),
+            Err(error) => listing.errors.push(format!("Chat session {name}: {error}")),
         }
-        if !valid_id(name) {
-            return Err(invalid(format!("Unexpected chat session entry: {name}")));
-        }
-        result.push(read_record(root, name)?.summary());
     }
-    result.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
-    Ok(result)
+    listing
+        .sessions
+        .sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    listing.errors.sort();
+    Ok(listing)
 }
 fn remove(root: &Path, id: &str, revision: u64) -> CommandResult<()> {
     let _guard = LOCK
@@ -415,7 +478,7 @@ fn remove(root: &Path, id: &str, revision: u64) -> CommandResult<()> {
     Ok(())
 }
 #[tauri::command]
-pub fn chat_session_list(state: State<'_, AppState>) -> CommandResult<Vec<Summary>> {
+pub fn chat_session_list(state: State<'_, AppState>) -> CommandResult<SessionListing> {
     list(state.paths.root())
 }
 #[tauri::command]
@@ -492,7 +555,7 @@ mod tests {
             load(root.path(), &b.summary.id).unwrap().data.draft,
             "second"
         );
-        assert_eq!(list(root.path()).unwrap().len(), 2);
+        assert_eq!(list(root.path()).unwrap().sessions.len(), 2);
         remove(root.path(), &a.summary.id, a1.revision).unwrap();
         assert_eq!(
             load(root.path(), &b.summary.id).unwrap().revision,
@@ -525,7 +588,7 @@ mod tests {
     #[test]
     fn old_live_marker_and_corruption_are_visible() {
         let root = tempfile::tempdir().unwrap();
-        assert!(list(root.path()).unwrap().is_empty());
+        assert!(list(root.path()).unwrap().sessions.is_empty());
         let live = crash(root.path(), "live:42");
         assert!(
             load(root.path(), &live.summary.id)
@@ -552,7 +615,9 @@ mod tests {
         )
         .unwrap();
         assert!(load(root.path(), &live.summary.id).is_err());
-        assert!(list(root.path()).is_err());
+        let listing = list(root.path()).unwrap();
+        assert!(listing.sessions.is_empty());
+        assert_eq!(listing.errors.len(), 1);
     }
     #[cfg(unix)]
     #[test]
@@ -578,6 +643,33 @@ mod tests {
             "user data"
         );
         assert!(load(root.path(), &session.summary.id).is_ok());
+    }
+    #[test]
+    fn list_isolates_bad_headers_and_does_not_read_the_body() {
+        let root = tempfile::tempdir().unwrap();
+        let good = crash(root.path(), "archive:good");
+        let bad = crash(root.path(), "archive:bad");
+        let good = save(root.path(), &good.summary.id, 0, good.data, "kept".into()).unwrap();
+        let bad_dir = session_dir(root.path(), &bad.summary.id).unwrap();
+        fs::write(bad_dir.join("session.json"), b"not json\n").unwrap();
+        fs::write(base(root.path()).unwrap().join(".DS_Store"), b"foreign").unwrap();
+        fs::create_dir(base(root.path()).unwrap().join(".deleted-leftover")).unwrap();
+        let listing = list(root.path()).unwrap();
+        assert_eq!(listing.sessions.len(), 1);
+        assert_eq!(listing.sessions[0].id, good.summary.id);
+        assert_eq!(listing.errors.len(), 1);
+        assert_eq!(load(root.path(), &good.summary.id).unwrap().revision, 1);
+        // Listing can consume just the header even when the body is not valid JSON.
+        let path = session_dir(root.path(), &good.summary.id)
+            .unwrap()
+            .join("session.json");
+        let bytes = fs::read(&path).unwrap();
+        let end = bytes.iter().position(|b| *b == b'\n').unwrap();
+        let mut header_only = bytes[..=end].to_vec();
+        header_only.extend_from_slice(&vec![b'x'; 2 * 1024 * 1024]);
+        fs::write(path, header_only).unwrap();
+        assert_eq!(list(root.path()).unwrap().sessions.len(), 1);
+        assert!(load(root.path(), &good.summary.id).is_err());
     }
     #[test]
     fn serialized_limit_does_not_replace_old_record() {
