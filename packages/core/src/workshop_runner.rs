@@ -19,6 +19,33 @@ use crate::{Error, Result};
 /// Published multi-architecture digest, not a floating tag. No wrapper from the project is run.
 pub const GRADLE_IMAGE: &str =
     "gradle:9.8.2-jdk25@sha256:e46e15353757ef9c9be0197a243653e88d25ebcd4c3c841057cf839c11fcf898";
+/// Selected by the loader's verified development kit, never an image name supplied by a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GradleRuntime {
+    Modern,
+    Gradle8Java21,
+    Gradle8Java17,
+}
+impl GradleRuntime {
+    pub fn image(self) -> &'static str {
+        match self {
+            Self::Modern => GRADLE_IMAGE,
+            Self::Gradle8Java21 => {
+                "gradle:8.14.3-jdk21@sha256:21bd311ed01360c189b8870c6b6e988199ff10f72d445d02fb39d3cff9da91d7"
+            }
+            Self::Gradle8Java17 => {
+                "gradle:8.14.3-jdk17@sha256:ce50078d456e497bc86b76d386503e84aa45416d85069ad66bc072bf07566b25"
+            }
+        }
+    }
+    fn cache_file(self) -> &'static str {
+        match self {
+            Self::Modern => "dependencies.tar",
+            Self::Gradle8Java21 => "gradle8-jdk21.tar",
+            Self::Gradle8Java17 => "gradle8-jdk17.tar",
+        }
+    }
+}
 const JOB_LIMIT: Duration = Duration::from_secs(25 * 60);
 const CACHE_LIMIT: u64 = 3 * 1024 * 1024 * 1024;
 const SNAPSHOT_LIMIT: usize = 192 * 1024 * 1024;
@@ -81,6 +108,24 @@ impl GradleWorkspace {
         cancel: watch::Receiver<bool>,
         progress: F,
     ) -> Result<Vec<Vec<u8>>> {
+        self.build_with_runtime(
+            GradleRuntime::Modern,
+            files,
+            allow_network,
+            cancel,
+            progress,
+        )
+        .await
+    }
+
+    pub async fn build_with_runtime<F: Fn(&str) + Send + Sync>(
+        &self,
+        runtime: GradleRuntime,
+        files: &BTreeMap<String, Vec<u8>>,
+        allow_network: bool,
+        cancel: watch::Receiver<bool>,
+        progress: F,
+    ) -> Result<Vec<Vec<u8>>> {
         let _guard = self
             .gate
             .try_lock()
@@ -100,7 +145,7 @@ impl GradleWorkspace {
             active: true,
         };
         let build = self
-            .run_inside(&guard, snapshot, allow_network, cancel, &progress)
+            .run_inside(&guard, runtime, snapshot, allow_network, cancel, &progress)
             .await;
         let cleanup = guard.remove().await;
         match (build, cleanup) {
@@ -113,6 +158,7 @@ impl GradleWorkspace {
     async fn run_inside(
         &self,
         guard: &Container,
+        runtime: GradleRuntime,
         snapshot: Vec<u8>,
         allow_network: bool,
         mut cancel: watch::Receiver<bool>,
@@ -125,7 +171,7 @@ impl GradleWorkspace {
         } else {
             "Starting isolated Gradle offline"
         });
-        let args = sandbox_args(&guard.name, &guard.nonce, allow_network);
+        let args = sandbox_args(&guard.name, &guard.nonce, runtime, allow_network);
         let result = docker
             .call(
                 &args,
@@ -154,7 +200,7 @@ impl GradleWorkspace {
 
         // A prior build may have tainted its caches. Never restore them in a networked
         // container, another draft, or a normal Gradle home. Offline repairs reuse them.
-        let cache = self.dir.0.join("dependencies.tar");
+        let cache = self.dir.0.join(runtime.cache_file());
         if !allow_network && cache.is_file() {
             progress("Restoring this draft's Gradle dependencies");
             let args = strings(&[
@@ -381,7 +427,7 @@ impl Drop for TemporaryFile {
 fn strings(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
-fn sandbox_args(name: &str, nonce: &str, online: bool) -> Vec<OsString> {
+fn sandbox_args(name: &str, nonce: &str, runtime: GradleRuntime, online: bool) -> Vec<OsString> {
     // Every filesystem writable by the project has a hard size limit. In particular,
     // override the image's declared Gradle VOLUME so no unbounded anonymous disk is used.
     strings(&[
@@ -428,7 +474,7 @@ fn sandbox_args(name: &str, nonce: &str, online: bool) -> Vec<OsString> {
         "/work",
         "--entrypoint",
         "/usr/bin/sleep",
-        GRADLE_IMAGE,
+        runtime.image(),
         "1800",
     ])
 }
@@ -920,7 +966,7 @@ mod tests {
             (false, "--network=none", "--pull=never"),
             (true, "--network=bridge", "--pull=missing"),
         ] {
-            let args = sandbox_args("name", "nonce", online)
+            let args = sandbox_args("name", "nonce", GradleRuntime::Modern, online)
                 .into_iter()
                 .map(|a| a.to_str().unwrap().to_owned())
                 .collect::<Vec<_>>();
@@ -941,6 +987,21 @@ mod tests {
                 || v == "--privileged"));
         }
     }
+    #[test]
+    fn the_selected_runtime_controls_the_image_and_dependency_cache() {
+        let mut caches = std::collections::HashSet::new();
+        for runtime in [
+            GradleRuntime::Modern,
+            GradleRuntime::Gradle8Java21,
+            GradleRuntime::Gradle8Java17,
+        ] {
+            assert!(caches.insert(runtime.cache_file()));
+            let args = sandbox_args("job", "nonce", runtime, false);
+            assert!(args.iter().any(|value| value == runtime.image()));
+            assert!(args.iter().any(|value| value == "--network=none"));
+        }
+    }
+
     #[test]
     fn no_prebuilt_artifact_or_escaping_path_can_enter_snapshot() {
         for path in [
