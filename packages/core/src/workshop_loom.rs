@@ -191,16 +191,29 @@ struct FabricVersion {
     stable: bool,
 }
 
-fn choose_loader(rows: &[LoaderRow], minecraft: &str) -> Result<(String, bool)> {
-    let row = rows
-        .iter()
-        .find(|v| v.loader.stable)
-        .or_else(|| rows.first())
-        .ok_or_else(|| {
-            fail(format!(
-                "Fabric has not published a Loader for Minecraft {minecraft}"
-            ))
-        })?;
+fn choose_loader(
+    rows: &[LoaderRow],
+    minecraft: &str,
+    requested: Option<&str>,
+) -> Result<(String, bool)> {
+    let row = if let Some(version) = requested {
+        rows.iter()
+            .find(|v| v.loader.version == version)
+            .ok_or_else(|| {
+                fail(format!(
+                    "Fabric Loader {version} is not published for Minecraft {minecraft}"
+                ))
+            })?
+    } else {
+        rows.iter()
+            .find(|v| v.loader.stable)
+            .or_else(|| rows.first())
+            .ok_or_else(|| {
+                fail(format!(
+                    "Fabric has not published a Loader for Minecraft {minecraft}"
+                ))
+            })?
+    };
     if !version_token(&row.loader.version) || !game_id(&row.intermediary.version) {
         return Err(fail("Invalid Fabric Loader metadata"));
     }
@@ -291,6 +304,24 @@ struct YarnRow {
 
 /// Only requests public release metadata. No local JAR, source code or account data is sent.
 pub async fn resolve(client: &reqwest::Client, minecraft: &str) -> Result<LoomTarget> {
+    resolve_version(client, minecraft, None).await
+}
+
+pub(crate) async fn game_java_major(client: &reqwest::Client, minecraft: &str) -> Result<u32> {
+    if !game_id(minecraft) {
+        return Err(fail("Invalid Minecraft version ID"));
+    }
+    Ok(game_info(client, minecraft)
+        .await?
+        .java_version
+        .major_version)
+}
+
+pub(crate) async fn resolve_version(
+    client: &reqwest::Client,
+    minecraft: &str,
+    requested: Option<&str>,
+) -> Result<LoomTarget> {
     if !game_id(minecraft) {
         return Err(fail("Invalid Minecraft version ID"));
     }
@@ -299,7 +330,7 @@ pub async fn resolve(client: &reqwest::Client, minecraft: &str) -> Result<LoomTa
         json::<Vec<LoaderRow>>(client, fabric_url("loader", minecraft)),
         api_version(client, minecraft),
     )?;
-    let (loader_version, remap) = choose_loader(&rows, minecraft)?;
+    let (loader_version, remap) = choose_loader(&rows, minecraft, requested)?;
     let yarn = if remap && game.downloads.client_mappings.is_none() {
         let rows: Vec<YarnRow> = json(client, fabric_url("yarn", minecraft)).await?;
         Some(
@@ -579,10 +610,11 @@ mod tests {
             {"loader":{"version":"0.20.1","stable":true},"intermediary":{"version":"0.0.0","stable":true}}
         ])).unwrap();
         assert_eq!(
-            choose_loader(&rows, "26.3").unwrap(),
+            choose_loader(&rows, "26.3", None).unwrap(),
             ("0.20.1".to_owned(), false)
         );
-        assert!(choose_loader(&[], "1.0").is_err());
+        assert!(choose_loader(&[], "1.0", None).is_err());
+        assert!(choose_loader(&rows, "26.3", Some("not-published")).is_err());
         assert!(
             version_url(&GameEntry {
                 id: "x".into(),
