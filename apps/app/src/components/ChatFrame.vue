@@ -134,7 +134,7 @@ button.sent-file:hover, .model-button:hover { color: var(--c-fg); }
 .chat-composer textarea { display: block; width: 100%; min-height: 2.6rem; max-height: min(10rem, 23dvh); overflow-y: auto; resize: none; padding: .45rem .25rem; background: transparent; outline: none; font: inherit; color: var(--c-fg); line-height: 1.5; }
 .chat-composer textarea::placeholder { color: var(--c-muted); }
 .chat-tools { position: absolute; z-index: 25; bottom: calc(100% + .55rem); left: 0; width: max-content; max-width: min(20rem, 82vw); max-height: min(22rem, 53dvh); overflow-y: auto; padding: .3rem; box-shadow: var(--shadow-pop); }
-.model-button { display: inline-flex; align-items: center; gap: .35rem; max-width: min(15rem, 42%); min-width: 0; min-height: 2rem; border-radius: .45rem; padding: .2rem .4rem; color: var(--c-muted); font-size: .8rem; }
+.model-button { display: inline-flex; flex: 1 1 auto; align-items: center; gap: .35rem; min-width: 0; min-height: 2rem; border-radius: .45rem; padding: .2rem .4rem; color: var(--c-muted); font-size: .8rem; }
 .recipient { max-width: 16rem; }
 .mobile-host { display: none; }
 @media (max-width: 620px) { .recipient { display: none; } .mobile-host { display: block; font-size: .65rem; } .turn-user { max-width: 94%; } .chat-scroll { scrollbar-gutter: auto; } }
