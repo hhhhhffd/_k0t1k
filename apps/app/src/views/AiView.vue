@@ -187,7 +187,7 @@ onBeforeUnmount(() => { alive = false; window.removeEventListener('pagehide', fl
 </script>
 
 <template>
-  <div class="mx-auto flex h-full w-full max-w-[1680px] min-h-0 min-w-0">
+  <div class="flex h-full w-full min-h-0 min-w-0">
     <aside class="hidden w-56 shrink-0 flex-col border-r border-line bg-surface md:flex xl:w-64">
       <ChatSessionList :sessions="sessions.ordered" :active="current?.id ?? null" :locked="locked" @open="choose" @create="createChat" @rename="row => edit('rename', row)" @remove="row => edit('remove', row)" @fresh-crash="freshCrash" />
     </aside>
