@@ -627,7 +627,7 @@ function exportEntries(inst: Instance, dir: string): ExportEntry[] {
     .sort((x, y) => Number(y.isDir) - Number(x.isDir) || x.name.localeCompare(y.name))
 }
 
-let aiSettings: Omit<AiSettings, 'destination'> = { provider: 'ollama', endpoint: 'http://127.0.0.1:11434/api/chat', model: '', hasKey: false, configured: false, openaiConnected: false }
+let aiSettings: Omit<AiSettings, 'destination'> = { provider: 'ollama', endpoint: 'http://127.0.0.1:11434/api/chat', model: '', hasKey: false, keyHint: null, configured: false, openaiConnected: false }
 const aiDestination = () => aiSettings.provider === 'ollama' && /(?:[:\-]cloud)$/.test(aiSettings.model) ? 'https://ollama.com/api/chat' : aiSettings.endpoint
 const aiSettingsView = (): AiSettings => clone({ ...aiSettings, destination: aiDestination() })
 let aiOpenaiAttempt = 0
@@ -726,6 +726,7 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
         openAiCompatible: [{ id: 'mock-openai', displayName: 'OpenAI model' }],
         claude: [{ id: 'mock-claude', displayName: 'Claude model' }],
         gemini: [{ id: 'gemini-mock', displayName: 'Gemini model' }],
+        groq: [{ id: 'groq-mock', displayName: 'Groq model' }],
       }
       return clone(models[aiSettings.provider])
     }
@@ -734,8 +735,9 @@ async function invoke(cmd: string, input: Args | Uint8Array = {}, headers?: Reco
       const sameBinding = next.provider === aiSettings.provider && aiBinding(next.provider, next.endpoint) === aiBinding(aiSettings.provider, aiSettings.endpoint)
       const hasKey = typeof a.apiKey === 'string' ? a.apiKey.length > 0 : sameBinding && aiSettings.hasKey
       const openaiConnected = sameBinding && !hasKey && aiSettings.openaiConnected
+      const keyHint = !hasKey ? null : typeof a.apiKey === 'string' ? `••••${a.apiKey.slice(-4)}` : aiSettings.keyHint
       if (!sameBinding || hasKey) aiOpenaiAttempt++
-      aiSettings = { ...next, hasKey, openaiConnected, configured: !!next.model.trim() && (next.provider === 'ollama' || hasKey || openaiConnected) }
+      aiSettings = { ...next, hasKey, keyHint, openaiConnected, configured: !!next.model.trim() && (next.provider === 'ollama' || hasKey || openaiConnected) }
       return aiSettingsView()
     }
     case 'ai_openai_login': {

@@ -6,7 +6,7 @@
 
 pub mod elyby;
 pub mod microsoft;
-pub(crate) mod protect;
+pub mod protect;
 pub mod share;
 
 use std::collections::BTreeMap;

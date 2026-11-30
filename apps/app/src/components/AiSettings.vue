@@ -21,12 +21,13 @@ const responses = 'https://api.openai.com/v1/responses'
 const presets: Record<AiProvider, string> = {
   ollama: 'http://127.0.0.1:11434/api/chat', openAiCompatible: 'https://api.openai.com/v1/chat/completions',
   claude: 'https://api.anthropic.com/v1/messages', gemini: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+  groq: 'https://api.groq.com/openai/v1/chat/completions',
 }
-const services = [{ value: 'openAiCompatible', label: 'OpenAI / OpenAI-compatible' }, { value: 'claude', label: 'Claude' }, { value: 'gemini', label: 'Gemini' }]
+const services = [{ value: 'openAiCompatible', label: 'OpenAI / OpenAI-compatible' }, { value: 'claude', label: 'Claude' }, { value: 'gemini', label: 'Gemini' }, { value: 'groq', label: 'Groq' }]
 const methods = computed(() => [
   { id: 'chatgpt', title: 'ChatGPT', detail: t.aiSetup.plan, icon: CircleUserRound },
   { id: 'ollama', title: 'Ollama', detail: t.aiSetup.local, icon: Monitor },
-  { id: 'api', title: t.aiSetup.api, detail: 'OpenAI · Claude · Gemini', icon: KeyRound },
+  { id: 'api', title: t.aiSetup.api, detail: 'OpenAI · Claude · Gemini · Groq', icon: KeyRound },
 ] as const)
 const saved = ref<AiSettings>()
 const draft = ref({ provider: 'ollama' as AiProvider, endpoint: presets.ollama, model: '' })
@@ -47,6 +48,7 @@ let listRevision = 0
 const changedConnection = computed(() => !!key.value || saved.value?.provider !== draft.value.provider || saved.value?.endpoint !== draft.value.endpoint)
 const dirty = computed(() => changedConnection.value || draft.value.model !== saved.value?.model)
 const locked = computed(() => !!busy.value || waiting.value)
+const savedKeyHint = computed(() => saved.value?.hasKey && !changedConnection.value ? saved.value.keyHint ?? '' : '')
 const canList = computed(() => !!saved.value && !changedConnection.value && (method.value === 'chatgpt' ? saved.value.openaiConnected : method.value === 'ollama' || saved.value.hasKey))
 const localOllama = computed(() => {
   if (method.value !== 'ollama') return false
@@ -155,7 +157,7 @@ onBeforeUnmount(() => { alive = false; ++listRevision })
       <template v-else>
         <label v-if="method === 'api'" class="field"><span>{{ t.ai.provider }}</span><SelectMenu :model-value="draft.provider" :options="services" :disabled="locked" :aria-label="t.ai.provider" @update:model-value="switchTo($event as AiProvider)" /></label>
         <p v-if="localOllama" class="text-muted">{{ t.aiSetup.localHint }} <button class="text-accent underline" @click="visit('https://ollama.com/download')">{{ t.aiAccount.getOllama }}</button></p>
-        <label v-if="method === 'api' || !localOllama" class="field"><span>{{ t.ai.key }}</span><input v-model="key" type="password" class="input" autocomplete="new-password" :disabled="locked" :placeholder="saved.hasKey && !changedConnection ? '••••••••' : ''" /><small class="text-muted">{{ t.ai.keyHint }}</small></label>
+        <label v-if="method === 'api' || !localOllama" class="field"><span>{{ t.ai.key }}</span><input v-model="key" type="password" class="input" autocomplete="new-password" :disabled="locked" :placeholder="savedKeyHint" /><small v-if="savedKeyHint" class="text-muted">{{ t.ai.savedKey }}: {{ savedKeyHint }}</small><small class="text-muted">{{ t.ai.keyHint }}</small></label>
         <button v-if="draft.provider === 'gemini'" class="self-start text-accent underline" @click="visit('https://aistudio.google.com/apikey')">{{ t.aiAccount.openStudio }}</button>
         <details><summary>{{ t.ai.advanced }}</summary><label class="field mt-2"><span>{{ t.ai.endpoint }}</span><input v-model="draft.endpoint" class="input" :disabled="locked" autocomplete="off" spellcheck="false" @input="key = ''; resetList()" /></label>
           <button v-if="saved.hasKey && !changedConnection" class="btn btn-ghost mt-2" :disabled="locked" @click="save(true)">{{ t.ai.clearKey }}</button>

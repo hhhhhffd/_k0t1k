@@ -1,4 +1,4 @@
-//! Explicitly requested AI diagnostics. API keys are session-only; ChatGPT uses its own saved OAuth grant.
+//! Explicitly requested AI diagnostics. API keys are saved protected per endpoint; ChatGPT uses its own saved OAuth grant.
 pub mod crash_chat;
 
 use std::io::Read;
@@ -8,6 +8,7 @@ use crate::ai_openai::{self, Session};
 use k0t1k_core::ai::{
     ChatRequest, Message, ModelInfo, Provider, Role, SETTINGS_FILE, Sender as Transport,
 };
+use k0t1k_core::auth::protect;
 use k0t1k_core::mclogs::mask_secrets;
 use k0t1k_core::paths::Paths;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use crate::state::{AppState, SessionId};
 const MAX_ENDPOINT: usize = 2048;
 const MAX_LOG: usize = 128 * 1024;
 const MAX_ANSWER: usize = 32 * 1024;
+const API_KEY_FILE: &str = "k0t1k-ai-key.json";
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -27,13 +29,14 @@ pub enum AiProvider {
     OpenAiCompatible,
     Claude,
     Gemini,
+    Groq,
 }
 
 impl AiProvider {
     fn transport(self) -> Provider {
         match self {
             Self::Ollama => Provider::Ollama,
-            Self::OpenAiCompatible => Provider::OpenAiCompatible,
+            Self::OpenAiCompatible | Self::Groq => Provider::OpenAiCompatible,
             Self::Claude => Provider::Claude,
             Self::Gemini => Provider::Gemini,
         }
@@ -85,6 +88,15 @@ impl Default for AiConfig {
     }
 }
 
+/// The API key with the settings it was entered for. It is never used for any other provider or endpoint.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredKey {
+    provider: AiProvider,
+    endpoint: String,
+    key: String,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiSettings {
@@ -93,8 +105,15 @@ pub struct AiSettings {
     destination: String,
     model: String,
     has_key: bool,
+    key_hint: Option<String>,
     configured: bool,
     openai_connected: bool,
+}
+
+/// Shows only the last four characters, enough to recognise which key is saved.
+fn key_hint(key: &str) -> String {
+    let tail: Vec<char> = key.chars().rev().take(4).collect();
+    format!("••••{}", tail.into_iter().rev().collect::<String>())
 }
 
 #[derive(Default)]
@@ -177,6 +196,44 @@ fn same_credential_endpoint(provider: AiProvider, old: &str, new: &str) -> bool 
     }
 }
 
+/// Loads the saved key only when it was entered for the current provider and endpoint.
+fn load_key(paths: &Paths, config: &AiConfig) -> Option<String> {
+    match protect::load::<StoredKey>(&paths.root().join(API_KEY_FILE)) {
+        Ok(Some(stored))
+            if stored.provider == config.provider
+                && same_credential_endpoint(config.provider, &stored.endpoint, &config.endpoint) =>
+        {
+            Some(stored.key)
+        }
+        Ok(_) => None,
+        Err(_) => {
+            tracing::warn!("Saved AI API key could not be read; enter it again");
+            None
+        }
+    }
+}
+
+/// Writes the key bound to `settings`, or removes the saved key when `key` is `None`.
+fn persist_key(paths: &Paths, settings: &AiConfig, key: Option<&str>) -> CommandResult<()> {
+    let path = paths.root().join(API_KEY_FILE);
+    match key {
+        Some(key) => protect::save(
+            &path,
+            &StoredKey {
+                provider: settings.provider,
+                endpoint: settings.endpoint.clone(),
+                key: key.to_owned(),
+            },
+        )
+        .map_err(|_| invalid("Cannot save API key")),
+        None => match std::fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(invalid("Cannot save API key")),
+        },
+    }
+}
+
 fn decode_endpoint(raw: &str) -> Vec<u8> {
     let mut decoded = Vec::with_capacity(raw.len());
     let mut bytes = raw.as_bytes();
@@ -247,9 +304,11 @@ impl AiState {
                 None
             }
         };
+        let key = load_key(paths, &config);
         Ok(Self {
             config,
             openai,
+            key,
             ..Self::default()
         })
     }
@@ -302,6 +361,7 @@ impl AiState {
             destination: self.config.destination().to_owned(),
             model: self.config.model.clone(),
             has_key: self.key.is_some(),
+            key_hint: self.key.as_deref().map(key_hint),
             configured: self.configured(),
             openai_connected: self.active_chatgpt().is_some(),
         }
@@ -416,14 +476,17 @@ pub fn save_ai_settings(
     }
     let same_binding = ai.config.provider == settings.provider
         && same_credential_endpoint(settings.provider, &ai.config.endpoint, &settings.endpoint);
-    k0t1k_core::ai::write_settings(&state.paths, &settings)
-        .map_err(|_| invalid("Cannot save AI settings"))?;
-    ai.key = match api_key {
+    let key = match api_key {
         Some(key) if key.is_empty() => None,
         Some(key) => Some(key),
-        None if same_binding => ai.key.take(),
+        None if same_binding => ai.key.clone(),
         None => None,
     };
+    // The key is written first: if the settings write fails, the saved key is still bound to the old settings' provider.
+    persist_key(&state.paths, &settings, key.as_deref())?;
+    k0t1k_core::ai::write_settings(&state.paths, &settings)
+        .map_err(|_| invalid("Cannot save AI settings"))?;
+    ai.key = key;
     // Selecting a different provider is not a sign-out. Only the official Responses route can use this account.
     ai.config = settings;
     Ok(ai.settings())
@@ -731,6 +794,53 @@ mod tests {
             old,
             &config.endpoint
         ));
+    }
+
+    #[test]
+    fn saved_api_key_loads_only_for_the_provider_and_endpoint_it_was_entered_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let gemini = normalize(AiConfig {
+            provider: AiProvider::Gemini,
+            endpoint: "https://generativelanguage.googleapis.com/v1beta/models/gemini-a:generateContent".into(),
+            model: "gemini-a".into(),
+        })
+        .unwrap();
+        k0t1k_core::ai::write_settings(&paths, &gemini).unwrap();
+        persist_key(&paths, &gemini, Some("fixture-key")).unwrap();
+        let state = AiState::load(&paths).unwrap();
+        assert!(state.configured());
+        assert_eq!(state.settings().key_hint.as_deref(), Some("••••-key"));
+        assert!(!serde_json::to_string(&state.settings()).unwrap().contains("fixture-key"));
+
+        let other_model = normalize(AiConfig {
+            provider: AiProvider::Gemini,
+            endpoint: "https://generativelanguage.googleapis.com/v1beta/models/gemini-b:generateContent".into(),
+            model: "gemini-b".into(),
+        })
+        .unwrap();
+        k0t1k_core::ai::write_settings(&paths, &other_model).unwrap();
+        assert!(AiState::load(&paths).unwrap().configured());
+
+        let groq = AiConfig {
+            provider: AiProvider::Groq,
+            endpoint: "https://api.groq.com/openai/v1/chat/completions".into(),
+            model: "llama".into(),
+        };
+        k0t1k_core::ai::write_settings(&paths, &groq).unwrap();
+        assert!(AiState::load(&paths).unwrap().key.is_none());
+
+        persist_key(&paths, &gemini, None).unwrap();
+        k0t1k_core::ai::write_settings(&paths, &other_model).unwrap();
+        assert!(!AiState::load(&paths).unwrap().configured());
+    }
+
+    #[test]
+    fn groq_uses_the_openai_compatible_transport_and_endpoint_rules() {
+        assert_eq!(AiProvider::Groq.transport(), Provider::OpenAiCompatible);
+        let config = load_config(br#"{"provider":"groq","endpoint":"https://api.groq.com/openai/v1/chat/completions","model":"llama"}"#).unwrap();
+        assert!(config.provider == AiProvider::Groq);
+        assert!(normalize(AiConfig { provider: AiProvider::Groq, endpoint: "http://api.groq.com/openai/v1/chat/completions".into(), model: String::new() }).is_err());
     }
 
     #[test]

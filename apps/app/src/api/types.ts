@@ -893,8 +893,8 @@ export interface RepairReport {
 
 export type WindowControlsSide = 'left' | 'right'
 
-export type AiProvider = 'ollama' | 'openAiCompatible' | 'claude' | 'gemini'
-export interface AiSettings { provider: AiProvider; endpoint: string; destination: string; model: string; hasKey: boolean; configured: boolean; openaiConnected: boolean }
+export type AiProvider = 'ollama' | 'openAiCompatible' | 'claude' | 'gemini' | 'groq'
+export interface AiSettings { provider: AiProvider; endpoint: string; destination: string; model: string; hasKey: boolean; keyHint: string | null; configured: boolean; openaiConnected: boolean }
 export interface AiModelInfo { id: string; displayName?: string }
 export interface AiModpackMod { projectId: string; title: string; slug: string; versionId: string; versionName: string }
 export interface AiModpackPlan { mods: AiModpackMod[]; unavailable: string[] }

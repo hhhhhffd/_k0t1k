@@ -6,7 +6,7 @@
 //! as plain JSON readable by the owner alone (see `settings::write_json_private`).
 
 /// Same atomic, owner-private envelope for each kind of saved account, without mixing their records.
-pub(crate) fn save<T: serde::Serialize>(path: &std::path::Path, value: &T) -> crate::Result<()> {
+pub fn save<T: serde::Serialize>(path: &std::path::Path, value: &T) -> crate::Result<()> {
     #[cfg(windows)]
     {
         let blob = protect(&serde_json::to_vec(value)?)?;
@@ -14,6 +14,29 @@ pub(crate) fn save<T: serde::Serialize>(path: &std::path::Path, value: &T) -> cr
     }
     #[cfg(not(windows))]
     crate::settings::write_json_private(path, value)
+}
+
+/// Reads a file written by [`save`]; `None` when there is no such file.
+pub fn load<T: serde::de::DeserializeOwned>(path: &std::path::Path) -> crate::Result<Option<T>> {
+    const MAX_BYTES: u64 = 64 * 1024;
+    match std::fs::metadata(path) {
+        Ok(info) if info.is_file() && info.len() <= MAX_BYTES => {}
+        Ok(_) => return Err(crate::Error::Other("Invalid saved file".into())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(crate::Error::Io { path: path.to_path_buf(), source }),
+    }
+    let data = std::fs::read(path).map_err(|source| crate::Error::Io { path: path.to_path_buf(), source })?;
+    #[cfg(windows)]
+    let data = {
+        #[derive(serde::Deserialize)]
+        struct Envelope {
+            protected: String,
+        }
+        let envelope: Envelope = serde_json::from_slice(&data)?;
+        let blob = hex::decode(envelope.protected).map_err(|_| crate::Error::Other("Invalid saved file".into()))?;
+        unprotect(&blob)?
+    };
+    Ok(Some(serde_json::from_slice(&data)?))
 }
 
 #[cfg(windows)]
