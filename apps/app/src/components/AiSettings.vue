@@ -157,8 +157,9 @@ onBeforeUnmount(() => { alive = false; ++listRevision })
       <template v-else>
         <label v-if="method === 'api'" class="field"><span>{{ t.ai.provider }}</span><SelectMenu :model-value="draft.provider" :options="services" :disabled="locked" :aria-label="t.ai.provider" @update:model-value="switchTo($event as AiProvider)" /></label>
         <p v-if="localOllama" class="text-muted">{{ t.aiSetup.localHint }} <button class="text-accent underline" @click="visit('https://ollama.com/download')">{{ t.aiAccount.getOllama }}</button></p>
-        <label v-if="method === 'api' || !localOllama" class="field"><span>{{ t.ai.key }}</span><input v-model="key" type="password" class="input" autocomplete="new-password" :disabled="locked" :placeholder="savedKeyHint" /><small v-if="savedKeyHint" class="text-muted">{{ t.ai.savedKey }}: {{ savedKeyHint }}</small><small class="text-muted">{{ t.ai.keyHint }}</small></label>
+        <label v-if="method === 'api' || !localOllama" class="field"><span>{{ t.ai.key }}</span><input v-model="key" type="password" class="input" autocomplete="new-password" :disabled="locked" :placeholder="savedKeyHint" /><small v-if="savedKeyHint" class="text-muted">{{ t.ai.savedKey }}: {{ savedKeyHint }}</small></label>
         <button v-if="draft.provider === 'gemini'" class="self-start text-accent underline" @click="visit('https://aistudio.google.com/apikey')">{{ t.aiAccount.openStudio }}</button>
+        <button v-if="draft.provider === 'groq'" class="self-start text-accent underline" @click="visit('https://console.groq.com/keys')">{{ t.aiAccount.openGroqKeys }}</button>
         <details><summary>{{ t.ai.advanced }}</summary><label class="field mt-2"><span>{{ t.ai.endpoint }}</span><input v-model="draft.endpoint" class="input" :disabled="locked" autocomplete="off" spellcheck="false" @input="key = ''; resetList()" /></label>
           <button v-if="saved.hasKey && !changedConnection" class="btn btn-ghost mt-2" :disabled="locked" @click="save(true)">{{ t.ai.clearKey }}</button>
         </details>
