@@ -3523,7 +3523,7 @@ dependencies = [
 
 [[package]]
 name = "k0t1k-app"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "base64 0.23.1",
@@ -3556,7 +3556,7 @@ dependencies = [
 
 [[package]]
 name = "k0t1k-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "age",
  "base64 0.23.1",
