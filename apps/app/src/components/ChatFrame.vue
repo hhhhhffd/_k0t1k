@@ -123,7 +123,7 @@ defineExpose({ focus, scrollToEnd })
 </template>
 
 <style scoped>
-.chat-column { width: 100%; max-width: 54rem; min-width: 0; margin-inline: auto; padding-inline: clamp(.75rem, 2.5vw, 2rem); }
+.chat-column { width: 100%; max-width: 75%; min-width: 0; margin-inline: auto; padding-inline: clamp(.75rem, 2.5vw, 2rem); }
 .chat-scroll { scrollbar-gutter: stable both-edges; }
 .turn-user { align-self: flex-end; width: fit-content; max-width: 86%; border-radius: 1rem 1rem .3rem 1rem; background: var(--c-raised); padding: .6rem .95rem; line-height: 1.5; overflow-wrap: anywhere; }
 .turn-assistant { align-self: stretch; overflow-wrap: anywhere; }
