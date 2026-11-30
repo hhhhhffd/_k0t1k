@@ -72,7 +72,7 @@ function send(question = draft.value.trim() || (selected.value.length ? labels.v
 <template>
   <ChatFrame v-model="draft" :messages="messages" :configured="!!settings?.configured" :model="settings?.model" :destination="settings?.destination"
     :busy="!!chat.pending" :cancellable="false" :disabled="chat.loading || (!session.data.messages.length && !chat.files) || (!!chat.fileError && !!selected.length)"
-    :allow-empty="!!selected.length" :placeholder="labels.crashPlaceholder" inspectable @send="send()" @logs="emit('logs', draft)" @configure="emit('configure')" @preview-attachment="inspectSent">
+    :allow-empty="!!selected.length" :placeholder="labels.crashPlaceholder" inspectable @send="send()" @logs="emit('logs', draft)" @configure="emit('configure')" @settings="v => settings = v" @preview-attachment="inspectSent">
     <template #empty>
       <Files :size="29" class="mx-auto mb-3 text-accent" aria-hidden="true" />
       <h2 class="text-lg font-semibold">{{ session.title || labels.crash }}</h2>

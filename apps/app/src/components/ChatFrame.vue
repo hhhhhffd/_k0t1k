@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { ArrowUp, ChevronDown, FileText, LoaderCircle, Paperclip, Plus, Settings2, Square, Terminal } from '@lucide/vue'
+import { ArrowUp, FileText, LoaderCircle, Paperclip, Plus, Square, Terminal } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import type { AiSettings } from '../api/types'
 import { language } from '../i18n'
 import { chatText } from '../i18n/chat'
 import AiAnswer from './AiAnswer.vue'
+import AiModelMenu from './AiModelMenu.vue'
 
 export interface ChatMessage {
   role: 'user' | 'assistant'
@@ -16,7 +18,7 @@ const props = withDefaults(defineProps<{
   cancellable?: boolean; inspectable?: boolean; showEmpty?: boolean
 }>(), { cancellable: true, showEmpty: true })
 const text = defineModel<string>({ required: true })
-const emit = defineEmits<{ send: []; configure: []; logs: []; stop: []; previewAttachment: [messageIndex: number, attachmentIndex: number] }>()
+const emit = defineEmits<{ send: []; configure: []; settings: [settings: AiSettings]; logs: []; stop: []; previewAttachment: [messageIndex: number, attachmentIndex: number] }>()
 const labels = computed(() => chatText[language.value])
 const canSend = computed(() => props.configured && !props.busy && !props.disabled && (!!text.value.trim() || props.allowEmpty))
 const timeline = ref<HTMLElement>()
@@ -109,9 +111,7 @@ defineExpose({ focus, scrollToEnd })
             </div>
           </div>
           <slot name="options" />
-          <button v-if="configured" type="button" class="model-button" :aria-label="`${labels.chooseModel}: ${model || '—'}`" :title="[model, destination].filter(Boolean).join(' · ') || labels.chooseModel" @click="emit('configure')">
-            <Settings2 :size="14" class="shrink-0" aria-hidden="true" /><span class="min-w-0 text-left"><span class="block truncate">{{ model || labels.chooseModel }}</span><small v-if="recipientHost" class="mobile-host truncate">{{ recipientHost }}</small></span><ChevronDown :size="12" class="shrink-0" aria-hidden="true" />
-          </button>
+          <AiModelMenu v-if="configured" :model="model" :destination="destination" :disabled="busy" @changed="emit('settings', $event)" @configure="emit('configure')" />
           <span v-if="configured && recipientHost" class="recipient truncate text-xs text-muted" :title="destination">{{ recipientHost }}</span>
           <button v-if="busy && cancellable" type="button" class="btn btn-icon ml-auto shrink-0" :aria-label="labels.stop" :title="labels.stop" @click="emit('stop')"><Square :size="14" /></button>
           <button v-else-if="configured" class="btn btn-primary btn-icon ml-auto shrink-0" type="submit" :form="composeId" :disabled="!canSend" :aria-label="labels.send" :title="labels.send"><ArrowUp :size="18" /></button>
@@ -128,14 +128,12 @@ defineExpose({ focus, scrollToEnd })
 .turn-user { align-self: flex-end; width: fit-content; max-width: 86%; border-radius: 1rem 1rem .3rem 1rem; background: var(--c-raised); padding: .6rem .95rem; line-height: 1.5; overflow-wrap: anywhere; }
 .turn-assistant { align-self: stretch; overflow-wrap: anywhere; }
 .sent-file { display: inline-flex; align-items: center; gap: .4rem; max-width: 100%; color: var(--c-muted); font-size: .75rem; }
-button.sent-file:hover, .model-button:hover { color: var(--c-fg); }
+button.sent-file:hover { color: var(--c-fg); }
 .chat-composer { position: relative; border: 1px solid var(--c-line); border-radius: 1rem; background: var(--c-surface); padding: .5rem .65rem .55rem; }
 .chat-composer:focus-within { border-color: color-mix(in srgb, var(--c-accent) 55%, var(--c-line)); }
 .chat-composer textarea { display: block; width: 100%; min-height: 2.6rem; max-height: min(10rem, 23dvh); overflow-y: auto; resize: none; padding: .45rem .25rem; background: transparent; outline: none; font: inherit; color: var(--c-fg); line-height: 1.5; }
 .chat-composer textarea::placeholder { color: var(--c-muted); }
 .chat-tools { position: absolute; z-index: 25; bottom: calc(100% + .55rem); left: 0; width: max-content; max-width: min(20rem, 82vw); max-height: min(22rem, 53dvh); overflow-y: auto; padding: .3rem; box-shadow: var(--shadow-pop); }
-.model-button { display: inline-flex; flex: 1 1 auto; align-items: center; gap: .35rem; min-width: 0; min-height: 2rem; border-radius: .45rem; padding: .2rem .4rem; color: var(--c-muted); font-size: .8rem; }
 .recipient { max-width: 16rem; }
-.mobile-host { display: none; }
-@media (max-width: 620px) { .recipient { display: none; } .mobile-host { display: block; font-size: .65rem; } .turn-user { max-width: 94%; } .chat-scroll { scrollbar-gutter: auto; } }
+@media (max-width: 620px) { .recipient { display: none; } .turn-user { max-width: 94%; } .chat-scroll { scrollbar-gutter: auto; } }
 </style>
